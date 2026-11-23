@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Added
 
 - BSD-3-Clause `LICENSE` file, and the license in the package metadata.
-- GitHub workflow `on-released.yml` that publishes the package to PyPI when a GitHub Release is published, using PyPI trusted publishing.
+- GitHub workflow `on-released.yml` that publishes the package to PyPI when a GitHub Release (not a pre-release) is released, using PyPI trusted publishing.
 - Project URLs and classifiers in the package metadata.
 
 ### Fixed
