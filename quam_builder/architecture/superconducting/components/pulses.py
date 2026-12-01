@@ -5,8 +5,13 @@ from typing import Literal, Optional, Union
 
 import numpy as np
 
-from quam.components.pulses import Pulse
+from quam.components.pulses import Pulse, SquareReadoutPulse
 from quam.core import quam_dataclass
+
+from quam_builder.architecture.superconducting.components.mixins.hmm_active_reset import (
+    HMMActiveResetMixin,
+)
+from quam_builder.common.pulses import DrachmaReadoutPulse
 
 __all__ = [
     "DragGaussianPulse",
@@ -21,6 +26,8 @@ __all__ = [
     "SmoothFlatTopPulse",
     "DragFlatTopPulse",
     "MultiderivativeCRPulse",
+    "SquareResetReadoutPulse",
+    "DrachmaResetReadoutPulse",
 ]
 
 
@@ -909,3 +916,13 @@ class MultiderivativeCRPulse(SmoothFlatTopPulse):
         z, dz = self._drag(z, dz, d10, gain, ddz, scale=a01)
         z = self._drag(z, dz, d21, None if gain is None else np.sqrt(2) * gain, scale=a12)
         return z.conj()  # Paper's raising-operator convention -> I+1j*Q.
+
+
+@quam_dataclass
+class SquareResetReadoutPulse(HMMActiveResetMixin, SquareReadoutPulse):
+    """Square readout pulse carrying the HMM active-reset parameters (see HMMActiveResetMixin)."""
+
+
+@quam_dataclass
+class DrachmaResetReadoutPulse(HMMActiveResetMixin, DrachmaReadoutPulse):
+    """Drachma readout pulse carrying the HMM active-reset parameters (see HMMActiveResetMixin)."""
