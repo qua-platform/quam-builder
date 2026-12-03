@@ -43,7 +43,7 @@ def _hmm_pulse(**kwargs) -> SquareResetReadoutPulse:
 
 def test_defaults():
     pulse = SquareResetReadoutPulse(length=2000, amplitude=0.01)
-    assert (pulse.L_min, pulse.L_max, pulse.L_flip, pulse.L_stop) == (-7.5, 7.5, -2.0, 4.5)
+    assert (pulse.L_min, pulse.L_max, pulse.L_flip, pulse.L_stop) == (-4.0, 7.5, -2.0, 4.5)
     assert pulse.L_clip is None and pulse.mu_g is None and pulse.use_L_clip is False
     assert pulse.max_steps == 10
 

@@ -382,9 +382,15 @@ class BaseTransmon(Qubit):
                 f"{type(pulse).__name__}, not an HMMActiveResetMixin pulse."
             )
         constants = pulse.hmm_reset_constants()
+        # pulse.max_steps is validated in hmm_reset_constants; only the override is checked here.
         n_max = pulse.max_steps if max_steps is None else max_steps
         if not isinstance(n_max, int) or isinstance(n_max, bool) or n_max < 1:
             raise ValueError("max_steps must be a strictly positive integer")
+
+        # TODO (tests): the generated QUA is only checked to compile. Not yet covered: the
+        # g_above_e=True branch, the flip-and-negate step, the stop condition and the L_clip
+        # clamp in the program (e.g. via generate_qua_script or a Python reference filter on
+        # synthetic I traces). Deferred while this is used on IQCC only.
 
         I = declare(fixed)
         Q = declare(fixed)
@@ -397,6 +403,8 @@ class BaseTransmon(Qubit):
         self.align()
         with while_((L < constants["L_stop"]) & (steps < n_max)):
             self.resonator.measure(readout_pulse_name, qua_vars=(I, Q))
+            # The belief update below runs on the core in parallel with this wait, so its
+            # latency is hidden as long as dead_time covers it.
             self.resonator.wait(pulse.dead_time // 4)
             update_hmm_belief(L, I, dI, constants)
             assign(flip, L < constants["L_flip"])
