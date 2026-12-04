@@ -98,11 +98,7 @@ class TestAddPorts:
 
         machine.wiring = {
             "qubits": {
-                "q1": {
-                    WiringLineType.DRIVE.value: DummyRef(
-                        {"opx_output": "#/ports/con1/1"}
-                    )
-                }
+                "q1": {WiringLineType.DRIVE.value: DummyRef({"opx_output": "#/ports/con1/1"})}
             }
         }
 
@@ -128,17 +124,13 @@ class TestAddQPU:
                     WiringLineType.PLUNGER_GATE.value: {
                         "opx_output": "#/wiring/qubits/q1/p/opx_output"
                     },
-                    WiringLineType.DRIVE.value: {
-                        "opx_output": "#/ports/mw_outputs/con1/1/1"
-                    },
+                    WiringLineType.DRIVE.value: {"opx_output": "#/ports/mw_outputs/con1/1/1"},
                 },
                 "q2": {
                     WiringLineType.PLUNGER_GATE.value: {
                         "opx_output": "#/wiring/qubits/q2/p/opx_output"
                     },
-                    WiringLineType.DRIVE.value: {
-                        "opx_output": "#/ports/mw_outputs/con1/1/2"
-                    },
+                    WiringLineType.DRIVE.value: {"opx_output": "#/ports/mw_outputs/con1/1/2"},
                 },
             }
         }
@@ -199,9 +191,7 @@ class TestAddPulses:
             quam_instance=machine,
             path=tmp,
         )
-        machine = build_base_quam(
-            machine, calibration_db_path=tmp, connect_qdac=False, save=False
-        )
+        machine = build_base_quam(machine, calibration_db_path=tmp, connect_qdac=False, save=False)
         machine = build_loss_divincenzo_quam(
             machine,
             implicit_mapping=True,
@@ -315,12 +305,8 @@ class TestBuildQuam:
         CustomTargetQuam = type("CustomTargetQuam", (LossDiVincenzoQuam,), {})
 
         with (
-            patch(
-                "quam_builder.builder.quantum_dots.build_quam.build_base_quam"
-            ) as mock_base,
-            patch(
-                "quam_builder.builder.quantum_dots.build_quam.build_loss_divincenzo_quam"
-            ) as mock_ld,
+            patch.object(_build_quam_module, "build_base_quam") as mock_base,
+            patch.object(_build_quam_module, "build_loss_divincenzo_quam") as mock_ld,
         ):
             mock_base.return_value = machine
             mock_ld.return_value = machine
