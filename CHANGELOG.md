@@ -6,12 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 > **⚠️ Quantum Dots (beta):** The quantum dots architecture and builder (`quam_builder.architecture.quantum_dots`, `quam_builder.builder.quantum_dots`) are in beta. APIs may change without a deprecation period, including in minor releases. If you plan to use them, please contact Quantum Machines first so we can support you and take your feedback into account.
 
 ### Added
 
-- Support for Python 3.14: `requires-python` is now `>=3.10,<3.15`, and CI tests 3.10 to 3.14.
-- `CZGate.apply(..., align_elements: bool = True)` so two-qubit RB can drop the three explicit CZ aligns without changing the default for other nodes. `False` keeps flux pulses and phase compensation and requires the caller to establish timing.
+- Support for Python 3.14: `requires-python` is now `>=3.10,<3.15`, and CI tests 3.10 to 3.14 (#168).
+- `CZGate.apply(..., align_elements: bool = True)` so two-qubit RB can drop the three explicit CZ aligns without changing the default for other nodes. `False` keeps flux pulses and phase compensation and requires the caller to establish timing (#154).
 - Optional ``close_method`` on quantum-dot ``dac_config`` entries so
   ``disconnect_from_external_source`` can tear down any driver API (not only ``.close()``).
 - Quantum Dots - macro catalog system (`MacroCatalog` protocol with `DefaultMacroCatalog`, `VoltageBalancedMacroCatalog`, `UtilityMacroCatalog`, `TypeOverrideCatalog`), replacing the old macro registry, plus `wire_machine_macros` / `MacroWirer` / `PulseWirer` in the new `macro_engine` for wiring macros and pulses onto a machine (#124, #126, #131).
@@ -24,18 +26,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Changed
 
 - **BREAKING:** Quantum Dots - `VoltageSequence`, `SequenceStateTracker` and the point/measure/composable macros moved from `quam_builder.tools` into `quam_builder.architecture.quantum_dots`. The old `architecture/quantum_dots/virtual_gates` module was removed (use `components.VirtualGateSet` instead).
+- `uv.lock` now resolves `quam` 0.6.0, `qm-qua` 1.5.0 and `qm-saas` 1.2.0 (previously `quam` 0.5.0a2, `qm-qua` 1.2.3.1 and `qm-saas` 1.1.7), so CI tests the versions a fresh install gets (#168).
+- CI now runs each matrix job on its own Python version. Previously every job ran on 3.11 from `.python-version` (#168).
 
 ### Fixed
 
 - Quantum Dots - fix for voltage_sequence with amplified and attenuated `VoltageGates` (#119).
 - Quantum Dots - restore amplified LF-FEM default pulse amplitude to 1.25 V (half of 2.5 V full scale) (#152).
-
-### Changed
-
-- `uv.lock` now resolves `quam` 0.6.0, `qm-qua` 1.5.0 and `qm-saas` 1.2.0 (previously `quam` 0.5.0a2, `qm-qua` 1.2.3.1 and `qm-saas` 1.1.7), so CI tests the versions a fresh install gets.
-
-### Fixed
-
+- Quantum Dots - the package imports again on Python 3.10: `names.py` falls back to a local `StrEnum` where `enum.StrEnum` (3.11+) is missing (#176).
 - Tests now pass with `quam` 0.6.0, where `get_quam_config` is no longer cached, and on Python 3.10, where patching `builder.quantum_dots.build_quam` by dotted path resolved to the re-exported function instead of the module.
 - `test_padding_accepts_list` compares the list and tuple waveforms with a tolerance instead of exact equality, which failed intermittently on floating-point noise (~1e-17).
 
