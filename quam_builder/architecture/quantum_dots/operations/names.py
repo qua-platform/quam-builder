@@ -4,7 +4,19 @@ This module centralizes string identifiers used by default macro registration
 and by user-facing override configuration.
 """
 
-from enum import StrEnum
+try:
+    from enum import StrEnum
+except ImportError:
+    from enum import Enum
+
+    class StrEnum(str, Enum):
+        def __str__(self) -> str:
+            return str(self.value)
+
+        @staticmethod
+        def _generate_next_value_(name, start, count, last_values):
+            return name.lower()
+
 
 __all__ = [
     "VoltagePointName",
