@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
     - name: Checkout code
@@ -24,9 +24,13 @@ jobs:
         fetch-depth: 0  # Fetch all history for pre-commit to compare
 
     - name: Set up Python ${{ matrix.python-version }}
+      id: python
       uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
+
+    - name: Select that Python for uv
+      run: echo "UV_PYTHON=${{ steps.python.outputs.python-path }}" >> "$GITHUB_ENV"
 
     - name: Install uv
       uses: astral-sh/setup-uv@v4
@@ -50,6 +54,13 @@ jobs:
     - name: Install dependencies
       run: |
         uv sync --group dev --prerelease=allow
+
+    - name: Add QUAM section to Qualibrate config
+      # quam >= 0.6 reads [quam] on save(); the version must match the installed quam.
+      run: |
+        QUAM_CONFIG_VERSION=$(uv run python -c "from quam.config.models.quam import QuamConfig; print(QuamConfig.version)" | tail -n 1)
+        printf '\n[quam]\nversion = %s\n' "$QUAM_CONFIG_VERSION" >> "$HOME/.qualibrate/config.toml"
+        cat "$HOME/.qualibrate/config.toml"
 
     - name: Run pre-commit on changed files
       run: |

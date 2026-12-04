@@ -4,6 +4,8 @@ This module centralizes string identifiers used by default macro registration
 and by user-facing override configuration.
 """
 
+# enum.StrEnum was added in Python 3.11. This fallback keeps the package
+# importable on 3.10 (requires-python >= 3.10). Remove it when 3.10 is dropped.
 try:
     from enum import StrEnum
 except ImportError:
