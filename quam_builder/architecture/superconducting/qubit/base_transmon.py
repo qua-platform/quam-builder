@@ -42,6 +42,8 @@ class BaseTransmon(Qubit):
             Can be a string, or an integer in which case it will add `Channel._default_label`.
         xy (Union[MWChannel, IQChannel]): The xy drive component.
         resonator (Union[ReadoutResonatorIQ, ReadoutResonatorMW]): The readout resonator component.
+        lru (XYDriveMW): Optional f-LRU (leakage reduction unit) pump driving |f0> -> |g1>, usually on the
+            second upconverter of the xy port. Played by ``LruMacro``. Default is None.
         f_01 (float): The 0-1 transition frequency in Hz. Default is None.
         f_12 (float): The 1-2 transition frequency in Hz. Default is None.
         anharmonicity (int): The transmon anharmonicity in Hz. Default is None.
@@ -76,6 +78,7 @@ class BaseTransmon(Qubit):
 
     xy: Union[XYDriveIQ, XYDriveMW] = None
     resonator: Union[ReadoutResonatorIQ, ReadoutResonatorMW] = None
+    lru: XYDriveMW = None
 
     f_01: float = None
     f_12: float = None

@@ -12,6 +12,7 @@ from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates i
     DelayMacro,
     IdMacro,
 )
+from quam_builder.architecture.superconducting.custom_gates.lru import LruMacro
 
 __all__ = [
     "CRGate",
@@ -22,4 +23,5 @@ __all__ = [
     "VirtualZMacro",
     "DelayMacro",
     "IdMacro",
+    "LruMacro",
 ]
