@@ -24,6 +24,8 @@ class TWPA(QuamComponent):
         default prefix).
     pump : XYDriveIQ or XYDriveMW
         Pump channel, sticky element, used for continuous pump output.
+    pump_ : XYDriveIQ or XYDriveMW
+        Pump channel, non-sticky element, used for pulsed pump output. 
     isolation : XYDriveIQ or XYDriveMW, optional
         Isolation channel, sticky element. Present only if the TWPA has isolation.
     isolation_ : XYDriveIQ or XYDriveMW, optional
@@ -56,6 +58,7 @@ class TWPA(QuamComponent):
     id: Union[int, str]
 
     pump: Union[XYDriveIQ, XYDriveMW] = None
+    pump_: Union[XYDriveIQ, XYDriveMW] = None
     isolation: Union[XYDriveIQ, XYDriveMW] = None
     isolation_: Union[XYDriveIQ, XYDriveMW] = None
 
