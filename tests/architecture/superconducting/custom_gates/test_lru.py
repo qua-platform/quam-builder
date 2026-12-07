@@ -63,7 +63,9 @@ def _machine(with_lru: bool) -> FixedFrequencyQuam:
         q0.xy.opx_output.upconverters = {1: {"frequency": 4.5e9}, 2: {"frequency": 3.5e9}}
         q0.xy.opx_output.upconverter_frequency = None
         q0.xy.upconverter = 1
-        q0.lru = XYDriveMW(opx_output=q0.xy.opx_output.get_reference(), upconverter=2, intermediate_frequency=50e6)
+        q0.lru = XYDriveMW(
+            opx_output=q0.xy.opx_output.get_reference(), upconverter=2, intermediate_frequency=50e6
+        )
         q0.lru.operations["lru"] = SquarePulse(length=PUMP_LENGTH, amplitude=0.1)
         q0.macros["lru"] = LruMacro(phase_shift=-0.14)
     return machine
@@ -120,7 +122,9 @@ def test_apply_zero_phase_plays_no_frame_rotation():
 
 def test_inferred_duration():
     machine = _machine(with_lru=True)
-    assert machine.qubits["q0"].macros["lru"].inferred_duration == pytest.approx((PUMP_LENGTH + 1000) * 1e-9)
+    assert machine.qubits["q0"].macros["lru"].inferred_duration == pytest.approx(
+        (PUMP_LENGTH + 1000) * 1e-9
+    )
 
 
 @pytest.mark.parametrize(

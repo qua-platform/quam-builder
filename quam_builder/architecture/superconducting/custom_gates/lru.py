@@ -43,7 +43,9 @@ def lru_wait_ns(qubit, wait_ns=None) -> int:
     return wait_ns if wait_ns >= MIN_WAIT_NS else 0
 
 
-def play_lru(qubit, operation: str = LRU_OPERATION, phase_shift=None, amplitude_scale=None, wait_ns=None) -> None:
+def play_lru(
+    qubit, operation: str = LRU_OPERATION, phase_shift=None, amplitude_scale=None, wait_ns=None
+) -> None:
     """Play the f-LRU pump of ``qubit``, wait for the resonator to empty, then rotate the qubit drive
     frame by ``phase_shift``.
 
@@ -64,7 +66,9 @@ def play_lru(qubit, operation: str = LRU_OPERATION, phase_shift=None, amplitude_
     if wait:
         qubit.lru.wait(wait // 4)  # clock cycles
     align(qubit.xy.name, qubit.lru.name)
-    if phase_shift is not None and not (isinstance(phase_shift, (int, float)) and abs(phase_shift) < 1e-6):
+    if phase_shift is not None and not (
+        isinstance(phase_shift, (int, float)) and abs(phase_shift) < 1e-6
+    ):
         qubit.xy.frame_rotation_2pi(phase_shift)
 
 
@@ -111,6 +115,10 @@ def validate_lru_qubits(qubits) -> None:
     Raises:
         ValueError: for a qubit with no ``lru`` channel or no ``LRU_OPERATION`` pulse on it.
     """
-    missing = [q.name for q in qubits if getattr(q, "lru", None) is None or LRU_OPERATION not in q.lru.operations]
+    missing = [
+        q.name
+        for q in qubits
+        if getattr(q, "lru", None) is None or LRU_OPERATION not in q.lru.operations
+    ]
     if missing:
         raise ValueError(f"No f-LRU pump stored for {', '.join(missing)}: calibrate the LRU first.")
