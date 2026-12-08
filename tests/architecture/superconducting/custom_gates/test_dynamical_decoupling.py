@@ -1,0 +1,175 @@
+"""Idle-window dynamical decoupling: ``DDMacro`` (pulsed, ``macros["dd"]``) and ``DDCwMacro`` (continuous,
+``macros["dd_cw"]``), and the ``T2dd`` / ``T2dd_cw`` transmon fields."""
+
+import re
+
+import pytest
+from qm import generate_qua_script
+from qm.qua import program
+from quam.components.channels import Channel
+from quam.components.pulses import SquarePulse
+from quam.core import quam_dataclass
+
+from quam_builder.architecture.superconducting.custom_gates import DDCwMacro, DDMacro
+from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (
+    DD_SEQUENCES,
+    dd_pulse_steps,
+    get_dd_sequence,
+)
+from quam_builder.architecture.superconducting.qubit import (
+    FixedFrequencyTransmon,
+    FluxTunableTransmon,
+)
+
+T_PI = 48  # ns
+
+
+@quam_dataclass
+class _NamedChannel(Channel):
+    """Minimal named channel so tests can emit play/wait/frame without OPX ports."""
+
+
+def _qubit(with_cw: bool = True) -> FixedFrequencyTransmon:
+    qubit = FixedFrequencyTransmon(id="q0")
+    qubit.xy = _NamedChannel(id="q0.xy")
+    qubit.resonator = _NamedChannel(id="q0.rr")
+    qubit.xy.operations["x180"] = SquarePulse(length=T_PI, amplitude=0.3)
+    qubit.xy.operations["y180"] = SquarePulse(
+        length=T_PI, amplitude=0.3, axis_angle=1.5707963267948966
+    )
+    if with_cw:
+        qubit.xy.operations["dd_cw"] = SquarePulse(length=100, amplitude=0.05)
+    return qubit
+
+
+def _script(qubit, macro: str, duration: int) -> str:
+    with program() as prog:
+        qubit.apply(macro, duration=duration)
+    return generate_qua_script(prog)
+
+
+def _waits(steps):
+    return [s[1] for s in steps if s[0] == "wait"]
+
+
+# --- Fields ---------------------------------------------------------------------------------------------------------
+
+
+def test_t2dd_fields_default_to_none_and_serialise():
+    for cls in (FixedFrequencyTransmon, FluxTunableTransmon):
+        q = cls(id="q")
+        assert q.T2dd is None and q.T2dd_cw is None
+    q = FixedFrequencyTransmon(id="q", T2dd=36e-6, T2dd_cw=38e-6)
+    d = q.to_dict()
+    assert d["T2dd"] == 36e-6 and d["T2dd_cw"] == 38e-6
+
+
+# --- Pulsed: planning -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sequence", list(DD_SEQUENCES))
+@pytest.mark.parametrize("duration_cc", [500, 501, 777, 2000])
+def test_train_fills_the_window_exactly(sequence, duration_cc):
+    tau_cc, pi_cc = 12, T_PI // 4  # tau = 48 ns
+    steps = dd_pulse_steps(duration_cc, sequence, tau_cc, pi_cc)
+    seq = get_dd_sequence(sequence)
+    block_cc = seq.pulses_per_block * (2 * tau_cc + pi_cc)
+    n_blocks = duration_cc // block_cc
+    if n_blocks == 0:  # e.g. one XY16 block (576 cc) does not fit in 500 cc
+        assert steps is None
+        return
+    plays = [s for s in steps if s[0] == "play"]
+    assert len(plays) == n_blocks * seq.pulses_per_block  # as many whole blocks as fit
+    assert sum(_waits(steps)) + len(plays) * pi_cc == duration_cc  # exactly the window
+    waits = _waits(steps)
+    assert set(waits[1:-1]) == {2 * tau_cc}  # uniform spacing inside
+    rest = duration_cc - n_blocks * block_cc
+    assert (waits[0] - tau_cc) + (waits[-1] - tau_cc) == rest  # remainder at the ends...
+    assert abs((waits[0] - tau_cc) - (waits[-1] - tau_cc)) <= 1  # ...split evenly (symmetric train)
+
+
+def test_window_shorter_than_one_block_gives_no_train():
+    assert dd_pulse_steps(10, "XY4", 12, 12) is None
+
+
+def test_tau_below_minimum_is_rejected():
+    with pytest.raises(ValueError, match="tau must be at least 16 ns"):
+        dd_pulse_steps(1000, "CPMG", 3, 12)
+
+
+def test_unknown_sequence_is_rejected():
+    with pytest.raises(ValueError, match="Unknown DD sequence"):
+        get_dd_sequence("UDD")
+
+
+# --- Pulsed: macro --------------------------------------------------------------------------------------------------
+
+
+def test_dd_macro_plays_the_sequence_and_other_channels_wait():
+    q = _qubit()
+    q.macros["dd"] = DDMacro(sequence="XY4", tau=48e-9)
+    script = _script(q, "dd", 500)
+    assert "strict_timing_()" in script
+    plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", script)
+    n = (500 // (4 * (24 + 12))) * 4  # whole XY4 blocks in 2 us
+    assert plays == ["x180", "y180"] * (n // 2)
+    assert re.search(
+        r"wait\(500, ['\"]q0\.rr['\"]\)", script
+    )  # resonator idles for the same window
+
+
+def test_dd_macro_uses_the_qubit_pulse_names():
+    q = _qubit()
+    q.xy.operations["x180_alt"] = SquarePulse(length=T_PI, amplitude=0.3)
+    q.macros["dd"] = DDMacro(sequence="CPMG", tau=48e-9, pi_pulse="x180_alt", pi_pulse_y="y180")
+    plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", _script(q, "dd", 400))
+    assert plays and set(plays) == {"y180"}  # CPMG only uses Y pulses
+
+
+def test_dd_macro_waits_until_calibrated_or_if_window_too_short():
+    q = _qubit()
+    q.macros["dd"] = DDMacro()  # tau None
+    script = _script(q, "dd", 500)
+    assert "play(" not in script and "wait(500" in script
+    q.macros["dd"] = DDMacro(tau=48e-9)
+    script = _script(q, "dd", 20)  # shorter than one XY4 block
+    assert "play(" not in script and "wait(20" in script
+
+
+# --- Continuous ------------------------------------------------------------------------------------------------------
+
+
+def test_dd_cw_macro_rotary_echo():
+    q = _qubit()
+    q.macros["dd_cw"] = DDCwMacro(lock_axis="y", rotary_echo=True)
+    script = _script(q, "dd_cw", 501)
+    durations = [
+        int(d)
+        for d in re.findall(r"play\(['\"]dd_cw['\"], ['\"]q0\.xy['\"], duration=(\d+)\)", script)
+    ]
+    assert durations == [250, 251]  # two halves filling the window
+    rotations = re.findall(r"frame_rotation_2pi\(([-0-9.]+), ['\"]q0\.xy['\"]\)", script)
+    assert [float(r) for r in rotations] == [
+        0.25,
+        0.5,
+        -0.5,
+        -0.25,
+    ]  # lock along y, echo flip, restore
+    assert re.search(r"wait\(501, ['\"]q0\.rr['\"]\)", script)
+
+
+def test_dd_cw_macro_without_echo_and_along_x():
+    q = _qubit()
+    q.macros["dd_cw"] = DDCwMacro(lock_axis="x", rotary_echo=False)
+    script = _script(q, "dd_cw", 300)
+    assert re.findall(r"play\(['\"]dd_cw['\"], ['\"]q0\.xy['\"], duration=(\d+)\)", script) == [
+        "300"
+    ]
+    assert "frame_rotation_2pi" not in script
+
+
+def test_dd_cw_macro_waits_without_its_operation():
+    q = _qubit(with_cw=False)
+    q.macros["dd_cw"] = DDCwMacro()
+    script = _script(q, "dd_cw", 300)
+    assert "play(" not in script and "wait(300" in script

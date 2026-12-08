@@ -13,6 +13,10 @@ from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates i
     IdMacro,
 )
 from quam_builder.architecture.superconducting.custom_gates.lru import LruMacro
+from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (
+    DDMacro,
+    DDCwMacro,
+)
 
 __all__ = [
     "CRGate",
@@ -24,4 +28,6 @@ __all__ = [
     "DelayMacro",
     "IdMacro",
     "LruMacro",
+    "DDMacro",
+    "DDCwMacro",
 ]
