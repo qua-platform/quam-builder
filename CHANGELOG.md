@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
-- BSD-3-Clause `LICENSE` file, and the license in the package metadata.
+- QM End User License Agreement (EULA) `LICENSE` file, and the license in the package metadata.
 - GitHub workflow `on-released.yml` that publishes the package to PyPI when a GitHub Release (not a pre-release) is released, using PyPI trusted publishing, and attaches the wheel and sdist to the release.
 - Project URLs and classifiers in the package metadata.
 
