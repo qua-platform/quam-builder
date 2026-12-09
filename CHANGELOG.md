@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- QM End User License Agreement (EULA) `LICENSE` file, and the license in the package metadata.
+- GitHub workflow `on-released.yml` that publishes the package to PyPI when a GitHub Release (not a pre-release) is released, using PyPI trusted publishing, and attaches the wheel and sdist to the release.
+- Project URLs and classifiers in the package metadata.
+
+### Fixed
+
+- README links now point to GitHub, so they also work on PyPI. The broken link to a non-existent `nv_center` README is replaced by the `quantum_dots` README.
+
 ## [0.8.0] - 2026-12-04
 
 > **⚠️ Quantum Dots (beta):** The quantum dots architecture and builder (`quam_builder.architecture.quantum_dots`, `quam_builder.builder.quantum_dots`) are in beta. APIs may change without a deprecation period, including in minor releases. If you plan to use them, please contact Quantum Machines first so we can support you and take your feedback into account.
