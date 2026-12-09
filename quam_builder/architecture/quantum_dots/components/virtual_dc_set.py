@@ -127,10 +127,11 @@ class VirtualDCSet(QuantumComponent):
 
     @property
     def valid_channel_names(self) -> list[str]:
-        # Collect all virtual gate names from all layers
-        virtual_channels = set(ch for layer in self.layers for ch in layer.source_gates)
-        # Combine physical and virtual gate names
-        return list(self.channels) + list(virtual_channels)
+        """Return physical and virtual gate names in their definition order."""
+        virtual_channels = list(
+            dict.fromkeys(ch for layer in self.layers for ch in layer.source_gates)
+        )
+        return list(self.channels) + virtual_channels
 
     def add_point(self, name: str, voltages: Dict[str, float], duration: int) -> None:
         invalid_channel_names = set(voltages) - set(self.valid_channel_names)
@@ -160,7 +161,7 @@ class VirtualDCSet(QuantumComponent):
         Checks:
         - Each target gate must correspond to a lower layer source gate
           or physical channel
-        - Each target gate must not be a target gate in any previous layer
+        - Target gates may be shared across multiple layers, enablingbranching virtual gate structures
         - Each source gate must not be a source gate in any previous layer
         - Each source gate must not be a target gate in any previous layer
         - Matrix dimensions match the number of source/target gates
@@ -211,15 +212,8 @@ class VirtualDCSet(QuantumComponent):
                     f"Valid options are: {valid_target_options}"
                 )
 
-        # Check 2: Each target gate must not be a target gate in any previous layer
-        for tg in target_gates:
-            if tg in existing_target_gates:
-                raise ValueError(
-                    f"Target gate '{tg}' in new layer is already a target gate in a "
-                    f"previous layer. Existing target gates: {existing_target_gates}"
-                )
 
-        # Check 3: Each source gate must not be a source gate in any previous layer
+        # Check 2: Each source gate must not be a source gate in any previous layer
         for sg in source_gates:
             if sg in existing_source_gates:
                 raise ValueError(
@@ -227,7 +221,7 @@ class VirtualDCSet(QuantumComponent):
                     f"previous layer. Existing source gates: {existing_source_gates}"
                 )
 
-        # Check 4: Each source gate must not be a target gate in any previous layer
+        # Check 3: Each source gate must not be a target gate in any previous layer
         for sg in source_gates:
             if sg in existing_target_gates:
                 raise ValueError(
@@ -235,7 +229,7 @@ class VirtualDCSet(QuantumComponent):
                     f"previous layer. Existing target gates: {existing_target_gates}"
                 )
 
-        # Check 5: The layer name must be unique
+        # Check 4: The layer name must be unique
         for lyr in self.layers:
             if layer_id == lyr.id:
                 raise ValueError(f"Layer name '{layer_id}' is already used in a previous layer.")
@@ -325,17 +319,6 @@ class VirtualDCSet(QuantumComponent):
                 target_gates=target_gates,
                 matrix=matrix,
             )
-
-        # Check: target gates should not exist in any other layers
-        for lyr in self.layers:
-            # Skip current layer
-            if lyr.id == layer_id:
-                continue
-            conflicts = set(target_gates) & set(lyr.target_gates)
-            if conflicts:
-                raise ValueError(
-                    f"Target gates {conflicts} already exists as a target gate in layer {lyr.id}"
-                )
 
         # Check: matrix shape validation
         matrix_array = np.array(matrix, dtype=float)
