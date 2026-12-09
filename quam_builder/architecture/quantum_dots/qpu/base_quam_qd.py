@@ -115,6 +115,13 @@ class BaseQuamQD(QuamRoot):
     network: dict = field(default_factory=dict)
     dac_config: Dict[str, Any] = field(default_factory=dict)
 
+    DEFAULT_QDAC_CONFIG: ClassVar[Dict[str, Any]] = {
+    "channel_method": "channel",
+    "accessor": "dc_constant_V",
+    "is_qdac": True,
+    "close_method": "close",
+}
+
     ports: Union[FEMPortsContainer, OPXPlusPortsContainer] = None
 
     pulse_family: str = "gaussian"
@@ -231,6 +238,239 @@ class BaseQuamQD(QuamRoot):
                 f"callable {close_method!r} method"
             )
         method()
+
+    @classmethod
+    def _generate_qdac_config(cls, driver: Any) -> Dict[str, Any]:
+        """Generate a QDAC-II connection configuration from an existing driver."""
+
+        address = getattr(driver, "address", None)
+        backend = getattr(driver, "visabackend", None)
+
+        if not isinstance(address, str) or not address:
+            raise ValueError("Cannot determine the QDAC-II VISA address.")
+
+        if backend != "py":
+            raise ValueError(
+                f"Automatic QDAC configuration requires the PyVISA-py backend. "
+                f"Received {backend!r}. Please provide an explicit DAC configuration."
+            )
+
+        return {
+            "driver_module": type(driver).__module__,
+            "driver_class": type(driver).__name__,
+            "connection": {
+                "address": address,
+                "visalib": f"@{backend}",
+            },
+            **cls.DEFAULT_QDAC_CONFIG,
+        }
+
+    def _get_dac_binding_config(self, dac_name: str) -> Dict[str, Any]:
+        """Resolve the driver interface for an external DAC binding."""
+
+        specs = [
+            ch.dac_spec
+            for ch in self.physical_channels.values()
+            if getattr(ch, "dac_spec", None) is not None
+            and ch.dac_spec.dac_name == dac_name
+        ]
+
+        if not specs:
+            raise ValueError(
+                f"No physical channels are mapped to DAC {dac_name!r}."
+            )
+
+        # Explicit user configuration takes priority.
+        config = self.dac_config.get(dac_name)
+
+        if config:
+            return dict(config)
+
+        # Use the built-in QDAC-II interface.
+        if all(isinstance(spec, QdacSpec) for spec in specs):
+            return dict(self.DEFAULT_QDAC_CONFIG)
+
+        # Other DACs require an explicit driver interface.
+        raise ValueError(
+            f"No DAC configuration found for {dac_name!r}. "
+            "Please provide a custom DAC configuration "
+            "using set_dac_config(...)."
+        )
+    
+    def bind_external_source(
+        self,
+        driver: Any,
+        dac_name: Optional[str] = None,
+        reset_voltages: bool = False,
+        close_on_disconnect: bool = False,
+        *,
+        save_config: bool = True
+    ) -> None:
+        """Bind an existing external DAC driver to the physical channels.
+
+        Args:
+            driver: An already-instantiated external DAC driver.
+
+            dac_name: Logical DAC name defined in the physical channel
+                dac_spec. Automatically inferred when exactly one DAC
+                is mapped to the physical channels.
+
+            reset_voltages: Restore the saved external voltages after
+                binding. Defaults to False to avoid changing the
+                existing device operating point.
+
+            close_on_disconnect: Allow QuAM to close the supplied
+                driver using its configured close_method.
+                Defaults to False because the driver is externally owned.
+
+            save_config: Generate and retain a reconnectable QDAC-II
+                configuration in dac_config if no explicit configuration
+                is provided. The configuration is persisted to wiring.json
+                on the next machine.save().
+                Defaults to True.
+        """
+
+        # Discover DAC names from the physical channel mapping.
+        available_dac_names = list(
+            dict.fromkeys(
+                ch.dac_spec.dac_name
+                for ch in self.physical_channels.values()
+                if getattr(ch, "dac_spec", None) is not None
+            )
+        )
+
+        if not available_dac_names:
+            raise ValueError("No DACs are mapped to physical channels.")
+
+        # Infer the DAC name when only one DAC is mapped.
+        if dac_name is None:
+            if len(available_dac_names) == 1:
+                dac_name = available_dac_names[0]
+            else:
+                raise ValueError(
+                    "Multiple DACs are available. "
+                    "Please specify dac_name. "
+                    f"Available DACs: {available_dac_names}"
+                )
+
+        if dac_name not in available_dac_names:
+            raise ValueError(
+                f"No DAC configuration or physical channel mapping found for {dac_name!r}. "
+                f"Available DACs: {available_dac_names}"
+            )
+
+        # Resolve explicit configuration or use the built-in QDAC defaults.
+        config = self._get_dac_binding_config(dac_name)
+        persistent_config = None
+
+        if save_config:
+            existing_config = self.dac_config.get(dac_name)
+
+            if existing_config:
+                required_keys = {
+                    "driver_module",
+                    "driver_class",
+                    "connection",
+                    "channel_method",
+                    "accessor",
+                }
+
+                if not required_keys.issubset(existing_config):
+                    raise ValueError(
+                        f"Existing DAC configuration for {dac_name!r} "
+                        "does not contain complete connection information."
+                    )
+
+            elif config.get("is_qdac", False):
+                persistent_config = self._generate_qdac_config(driver)
+
+            else:
+                raise ValueError(
+                    f"Cannot automatically generate configuration for "
+                    f"{dac_name!r}. Please provide an explicit DAC configuration."
+                )
+        existing_info = self.dacs.get(dac_name)
+
+        # Avoid silently replacing an existing driver connection.
+        if (
+            existing_info is not None
+            and existing_info["driver"] is not driver
+        ):
+            raise ValueError(
+                f"A different driver is already registered for {dac_name!r}."
+            )
+
+        channel_method = getattr(driver, config["channel_method"])
+
+        # Step 1: Resolve and validate bindings before changing the machine.
+        bindings = []
+
+        for channel in self.physical_channels.values():
+            dac_spec = getattr(channel, "dac_spec", None)
+
+            if dac_spec is None or dac_spec.dac_name != dac_name:
+                continue
+
+            dac_channel = channel_method(dac_spec.output_port)
+            parameter = getattr(dac_channel, config["accessor"])
+
+            if not callable(parameter):
+                raise TypeError(
+                    f"Offset parameter for {channel.id!r} must be callable."
+                )
+
+            bindings.append((channel, parameter))
+
+        # Step 2: Register the existing driver without creating a connection.
+        self.dacs[dac_name] = {
+            "driver": driver,
+            "channel_method": config["channel_method"],
+            "accessor": config["accessor"],
+            "is_qdac": config.get("is_qdac", False),
+            "close_method": (
+                config.get("close_method")
+                if close_on_disconnect
+                else None
+            ),
+        }
+
+        # Step 3: Bind all physical channels belonging to this DAC.
+        for channel, parameter in bindings:
+            # Preserve the saved voltage before binding, since assigning
+            # offset_parameter queries the DAC and updates current_external_voltage.
+            saved_voltage = channel.current_external_voltage
+
+            channel.offset_parameter = parameter
+
+            if reset_voltages and saved_voltage is not None:
+                parameter(saved_voltage)
+                channel.current_external_voltage = float(parameter())
+
+        # Step 4: Refresh only gate sets whose channels are fully bound.
+        for gate_set_id, gate_set in self.virtual_gate_sets.items():
+            all_channels_bound = all(
+                callable(getattr(channel, "offset_parameter", None))
+                for channel in gate_set.channels.values()
+            )
+
+            if not all_channels_bound:
+                continue
+
+            virtual_dc_set = self.virtual_dc_sets.get(gate_set_id)
+
+            if virtual_dc_set is None:
+                self.create_virtual_dc_set(gate_set_id=gate_set_id)
+            else:
+                virtual_dc_set.all_current_voltages
+
+        # Step 5: Retain the generated connection configuration.
+        if persistent_config is not None:
+            self.dac_config[dac_name] = persistent_config
+
+            # Remove the empty default placeholder.
+            if self.dac_config.get("qdac") is None:
+                self.dac_config.pop("qdac", None)
+
 
     def connect_to_external_source(
         self,
