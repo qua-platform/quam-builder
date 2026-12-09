@@ -124,7 +124,7 @@ def dd_block_steps(
         pad = pad_start_cc + pad_end_cc
         return [("wait", pad)] if pad else []
     train = seq.pulse_train(n_blocks * seq.pulses_per_block)
-    steps = []
+    steps: List[tuple] = []
     for i, (operation, phase) in enumerate(train):
         steps.append(("wait", tau_cc + pad_start_cc if i == 0 else 2 * tau_cc))
         steps.append(("play", operation, phase))
@@ -349,7 +349,7 @@ class DDMacro(QubitMacro):
     """
 
     sequence: str = "XY4"
-    tau: float = None
+    tau: Optional[float] = None
     pi_pulse: str = "x180"
     pi_pulse_y: str = "y180"
     strict: bool = True
@@ -382,7 +382,7 @@ class DDCwMacro(QubitMacro):
     """
 
     operation: str = "dd_cw"
-    rabi_frequency: float = None
+    rabi_frequency: Optional[float] = None
     lock_axis: str = "y"
     rotary_echo: bool = True
 
