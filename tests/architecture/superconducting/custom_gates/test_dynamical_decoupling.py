@@ -13,8 +13,11 @@ from quam.core import quam_dataclass
 from quam_builder.architecture.superconducting.custom_gates import DDCwMacro, DDMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (
     DD_SEQUENCES,
+    dd_block_steps,
     dd_pulse_steps,
     get_dd_sequence,
+    play_dd_blocks,
+    play_dd_cw_drive,
 )
 from quam_builder.architecture.superconducting.qubit import (
     FixedFrequencyTransmon,
@@ -173,3 +176,98 @@ def test_dd_cw_macro_waits_without_its_operation():
     q.macros["dd_cw"] = DDCwMacro()
     script = _script(q, "dd_cw", 300)
     assert "play(" not in script and "wait(300" in script
+
+
+# --- Pulsed: shared block playback (also used by the calibration) -----------------------------------------------------
+
+
+@pytest.mark.parametrize("sequence", list(DD_SEQUENCES))
+def test_one_block_is_tau_p_2tau_p_tau(sequence):
+    p = get_dd_sequence(sequence).pulses_per_block
+    assert _waits(dd_block_steps(1, sequence, 12)) == [12] + [24] * (p - 1) + [12]
+
+
+def test_blocks_join_with_uniform_spacing_and_pad_only_at_the_ends():
+    steps = dd_block_steps(3, "XY4", 12, pad_start_cc=2, pad_end_cc=3)
+    assert _waits(steps) == [14] + [24] * 11 + [15]
+    assert dd_block_steps(0, "XY4", 12) == [] and dd_block_steps(0, "XY4", 12, 4, 5) == [
+        ("wait", 9)
+    ]
+
+
+def test_macro_train_is_whole_blocks_plus_end_padding():
+    """The macro window train equals play_dd_blocks' train with the leftover at the ends."""
+    duration_cc, tau_cc, pi_cc = 777, 12, 12
+    block_cc = 4 * (2 * tau_cc + pi_cc)
+    n = duration_cc // block_cc
+    rest = duration_cc - n * block_cc
+    assert dd_pulse_steps(duration_cc, "XY4", tau_cc, pi_cc) == dd_block_steps(
+        n, "XY4", tau_cc, rest // 2, rest - rest // 2
+    )
+
+
+def test_play_dd_blocks_real_time_loop_repeats_one_block():
+    from qm.qua import declare
+
+    q = _qubit()
+    with program() as prog:
+        n, j = declare(int, value=5), declare(int)
+        play_dd_blocks(q, n, "XY16", 48e-9, loop_var=j)
+    script = generate_qua_script(prog)
+    assert "strict_timing_()" in script and re.search(r"with for_\(", script)
+    plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", script)
+    assert plays == [
+        op for op, _ in get_dd_sequence("XY16").pulse_train(16)
+    ]  # one block in the loop body
+    assert (
+        script.count("frame_rotation_2pi(0.5,") == 8
+        and script.count("frame_rotation_2pi(-0.5,") == 8
+    )
+    waits = [int(w) for w in re.findall(r"wait\((\d+), ['\"]q0\.xy['\"]\)", script)]
+    assert waits == [12] + [24] * 15 + [12]
+    assert "q0.rr" not in script  # only the drive is played
+
+
+def test_play_dd_blocks_unrolled_and_needs_loop_var_for_qua():
+    from qm.qua import declare
+
+    q = _qubit()
+    with program() as prog:
+        play_dd_blocks(q, 2, "CPMG", 48e-9)
+    plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", generate_qua_script(prog))
+    assert plays == ["y180"] * 4
+    with pytest.raises(ValueError, match="loop_var"):
+        with program():
+            play_dd_blocks(q, declare(int, value=2), "CPMG", 48e-9)
+
+
+# --- Continuous: shared drive (also used by the calibration) -------------------------------------------------------
+
+
+def test_play_dd_cw_drive_real_time_duration_with_echo_and_scale():
+    from qm.qua import declare
+
+    q = _qubit()
+    with program() as prog:
+        d, half = declare(int, value=500), declare(int)
+        play_dd_cw_drive(
+            q, d, "dd_cw", lock_axis="y", rotary_echo=True, amplitude_scale=0.5, half_var=half
+        )
+    script = generate_qua_script(prog)
+    assert re.search(r"assign\(v\d+, \(v\d+>>1\)\)", script)  # first half computed in real time
+    plays = re.findall(
+        r"play\(['\"]dd_cw['\"], ['\"]q0\.xy['\"], duration=([^,]+), amplitude_scale=0\.5\)", script
+    )
+    assert len(plays) == 2 and "-" in plays[1]  # second half = duration - first half
+    rotations = re.findall(r"frame_rotation_2pi\(([-0-9.]+), ['\"]q0\.xy['\"]\)", script)
+    assert [float(r) for r in rotations] == [0.25, 0.5, -0.5, -0.25]
+    assert "q0.rr" not in script  # only the drive
+
+
+def test_play_dd_cw_drive_needs_half_var_for_qua_echo():
+    from qm.qua import declare
+
+    q = _qubit()
+    with pytest.raises(ValueError, match="half_var"):
+        with program():
+            play_dd_cw_drive(q, declare(int, value=100), rotary_echo=True)

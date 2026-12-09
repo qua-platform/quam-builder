@@ -11,15 +11,17 @@ Two macros fill an idle window of ``duration`` clock cycles (4 ns) on ``qubit.xy
   is the amplitude of the ``dd_cw`` operation on ``qubit.xy``. Its coherence is ``qubit.T2dd_cw``.
 
 Both wait on the qubit's other channels for the same duration, so the qubit's timeline is the same as with ``delay``.
-They are calibrated by the pulsed and continuous dynamical decoupling nodes (qua-libs 06c and 06d). Until calibrated
-(``tau`` None, or no ``dd_cw`` operation), they simply wait.
+They are calibrated by the pulsed and continuous dynamical decoupling nodes (qua-libs 06c and 06d); the pulsed node
+measures the same pulse train through ``play_dd_blocks``, and the continuous node the same drive through
+``play_dd_cw_drive``. Until calibrated (``tau`` None, or no ``dd_cw`` operation),
+they simply wait.
 """
 
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 
-from qm.qua import strict_timing_, wait
+from qm.qua import assign, for_, strict_timing_, wait
 from quam.components.macro import QubitMacro
 from quam.core import quam_dataclass
 
@@ -29,10 +31,13 @@ __all__ = [
     "DDMacro",
     "DDCwMacro",
     "MIN_WAIT_CC",
+    "dd_block_steps",
     "dd_pulse_steps",
     "get_dd_sequence",
     "play_dd",
+    "play_dd_blocks",
     "play_dd_cw",
+    "play_dd_cw_drive",
 ]
 
 #: Shortest QUA wait, in clock cycles (16 ns).
@@ -97,33 +102,112 @@ def get_dd_sequence(name: str) -> DDSequence:
     return DD_SEQUENCES[name]
 
 
+def _check_tau_cc(tau_cc: int) -> None:
+    if tau_cc < MIN_WAIT_CC:
+        raise ValueError(
+            f"tau must be at least {4 * MIN_WAIT_CC} ns (pulses 2 tau apart), got {4 * tau_cc} ns."
+        )
+
+
+def dd_block_steps(
+    n_blocks: int, sequence: str, tau_cc: int, pad_start_cc: int = 0, pad_end_cc: int = 0
+) -> List[tuple]:
+    """``n_blocks`` whole blocks of ``sequence`` as one evenly spaced train.
+
+    tau_cc + pad_start_cc - P - 2 tau_cc - P - ... - P - tau_cc + pad_end_cc: consecutive blocks join with a 2 tau_cc
+    gap, so the spacing is uniform throughout. Returns ("wait", cc) and ("play", operation, phase_deg) steps; with
+    n_blocks 0 only the padding (if any) as a single wait.
+    """
+    seq = get_dd_sequence(sequence)
+    _check_tau_cc(tau_cc)
+    if n_blocks <= 0:
+        pad = pad_start_cc + pad_end_cc
+        return [("wait", pad)] if pad else []
+    train = seq.pulse_train(n_blocks * seq.pulses_per_block)
+    steps = []
+    for i, (operation, phase) in enumerate(train):
+        steps.append(("wait", tau_cc + pad_start_cc if i == 0 else 2 * tau_cc))
+        steps.append(("play", operation, phase))
+    steps.append(("wait", tau_cc + pad_end_cc))
+    return steps
+
+
 def dd_pulse_steps(
     duration_cc: int, sequence: str, tau_cc: int, pi_length_cc: int
 ) -> Optional[List[tuple]]:
     """Plan a DD train filling exactly ``duration_cc`` clock cycles, or None if not even one block fits.
 
-    Pulses are 2 tau_cc + pi_length_cc apart: tau_cc - P - 2 tau_cc - P - ... - P - tau_cc for as many whole blocks as
-    fit. The rest of the window is split between the two end waits. Returns a list of ("wait", cc) and
-    ("play", operation, phase_deg) steps whose durations add up to duration_cc.
+    As many whole blocks as fit (dd_block_steps), with the rest of the window split between the two end waits so the
+    train stays symmetric. The steps' durations add up to duration_cc.
     """
     seq = get_dd_sequence(sequence)
-    if tau_cc < MIN_WAIT_CC:
-        raise ValueError(
-            f"tau must be at least {4 * MIN_WAIT_CC} ns (pulses 2 tau apart), got {4 * tau_cc} ns."
-        )
+    _check_tau_cc(tau_cc)
     block_cc = seq.pulses_per_block * (2 * tau_cc + pi_length_cc)
     n_blocks = duration_cc // block_cc
     if n_blocks == 0:
         return None
     rest = duration_cc - n_blocks * block_cc
-    pad_start, pad_end = rest // 2, rest - rest // 2
-    train = seq.pulse_train(n_blocks * seq.pulses_per_block)
-    steps = []
-    for i, (operation, phase) in enumerate(train):
-        steps.append(("wait", tau_cc + pad_start if i == 0 else 2 * tau_cc))
-        steps.append(("play", operation, phase))
-    steps.append(("wait", tau_cc + pad_end))
-    return steps
+    return dd_block_steps(n_blocks, sequence, tau_cc, rest // 2, rest - rest // 2)
+
+
+def _pulse_names(pulse_names: Optional[Dict[str, str]]) -> Dict[str, str]:
+    return {"x180": "x180", "y180": "y180", **(pulse_names or {})}
+
+
+def _tau_cc(tau: float) -> int:
+    return int(round(tau * 1e9 / 4))
+
+
+def _play_steps(qubit, steps: List[tuple], names: Dict[str, str]) -> None:
+    for step in steps:
+        if step[0] == "wait":
+            qubit.xy.wait(step[1])
+        else:
+            _, operation, phase = step
+            if phase:
+                qubit.xy.frame_rotation_2pi(phase / 360)
+            qubit.xy.play(names[operation])
+            if phase:
+                qubit.xy.frame_rotation_2pi(-phase / 360)
+
+
+def play_dd_blocks(
+    qubit,
+    n_blocks,
+    sequence: str,
+    tau: float,
+    pulse_names: Optional[Dict[str, str]] = None,
+    loop_var=None,
+    strict: bool = True,
+) -> None:
+    """Play ``n_blocks`` whole blocks of ``sequence`` at half-spacing ``tau`` on ``qubit.xy`` only.
+
+    This is the pulse train of the ``dd`` macro, also used by the calibration to measure it. With a Python int the
+    train is unrolled; with a QUA integer, one block (tau - P - 2tau - ... - P - tau) is repeated in a real-time loop
+    on ``loop_var`` (a declared QUA int), which gives the same timeline. Other channels of the qubit are not touched.
+
+    Args:
+        qubit: The transmon.
+        n_blocks: Number of blocks, a Python int or a QUA integer expression.
+        sequence: "CPMG", "XY4", "XY8" or "XY16".
+        tau: Pulse half-spacing in s (rounded to the 4 ns clock); pulses are 2 tau + t_pi apart.
+        pulse_names: Maps the sequence's "x180"/"y180" to the qubit's operations (default: the same names).
+        loop_var: QUA int used as loop counter when n_blocks is a QUA expression.
+        strict: Play under strict timing, so no gaps are added between pulses.
+    """
+    names = _pulse_names(pulse_names)
+    tau_cc = _tau_cc(tau)
+    with strict_timing_() if strict else nullcontext():
+        if isinstance(n_blocks, int):
+            _play_steps(qubit, dd_block_steps(n_blocks, sequence, tau_cc), names)
+            return
+        if loop_var is None:
+            raise ValueError(
+                "loop_var (a declared QUA int) is needed when n_blocks is a QUA expression."
+            )
+        block = dd_block_steps(1, sequence, tau_cc)
+        with for_(loop_var, 0, loop_var < n_blocks, loop_var + 1):
+            _play_steps(qubit, block, names)
 
 
 def _other_channel_names(qubit) -> List[str]:
@@ -140,6 +224,9 @@ def play_dd(
 ) -> None:
     """Pulsed DD on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels wait.
 
+    Fills the window with as many whole blocks as fit (the train of play_dd_blocks) and splits the rest between the two
+    ends. A window shorter than one block, or tau None, waits instead.
+
     Args:
         qubit: The transmon.
         duration_cc: Idle window in clock cycles (4 ns), a Python int.
@@ -150,14 +237,14 @@ def play_dd(
     """
     duration_cc = int(duration_cc)
     steps = None
+    names = _pulse_names(pulse_names)
     if tau is not None:
-        names = {"x180": "x180", "y180": "y180", **(pulse_names or {})}
         pi_length_ns = int(qubit.xy.operations[names["x180"]].length)
         if pi_length_ns % 4:
             raise ValueError(
                 f"{qubit.name}: the pi pulse length ({pi_length_ns} ns) must be a multiple of 4 ns."
             )
-        steps = dd_pulse_steps(duration_cc, sequence, int(round(tau * 1e9 / 4)), pi_length_ns // 4)
+        steps = dd_pulse_steps(duration_cc, sequence, _tau_cc(tau), pi_length_ns // 4)
     if steps is None:
         qubit.wait(duration_cc)
         return
@@ -165,19 +252,60 @@ def play_dd(
     if others:
         wait(duration_cc, *others)
     with strict_timing_() if strict else nullcontext():
-        for step in steps:
-            if step[0] == "wait":
-                qubit.xy.wait(step[1])
-            else:
-                _, operation, phase = step
-                if phase:
-                    qubit.xy.frame_rotation_2pi(phase / 360)
-                qubit.xy.play(names[operation])
-                if phase:
-                    qubit.xy.frame_rotation_2pi(-phase / 360)
+        _play_steps(qubit, steps, names)
 
 
 LOCK_PHASE = {"x": 0.0, "y": 0.25}  # in units of 2 pi
+
+
+def play_dd_cw_drive(
+    qubit,
+    duration,
+    operation: str = "dd_cw",
+    lock_axis: str = "y",
+    rotary_echo: bool = True,
+    amplitude_scale=None,
+    half_var=None,
+) -> None:
+    """Play the continuous DD (spin lock) drive on ``qubit.xy`` only, for ``duration`` clock cycles.
+
+    This is the drive of the ``dd_cw`` macro, also used by the calibration to measure it. The constant ``operation`` is
+    stretched along ``lock_axis``; with ``rotary_echo`` its phase is flipped by 180 deg halfway (two halves differing
+    by at most one clock cycle). The frame is restored afterwards.
+
+    Args:
+        qubit: The transmon.
+        duration: Clock cycles (4 ns), a Python int or a QUA integer expression. Each played part must be at least
+            ``MIN_WAIT_CC`` long; the caller handles a duration of 0 (e.g. with ``if_``).
+        operation: Constant-envelope operation on qubit.xy.
+        lock_axis: "x" or "y".
+        rotary_echo: Flip the drive phase halfway.
+        amplitude_scale: Optional factor on the operation amplitude (float or QUA expression).
+        half_var: Declared QUA int holding the first half, needed with rotary_echo when duration is a QUA expression.
+    """
+    if lock_axis not in LOCK_PHASE:
+        raise ValueError(f"lock_axis must be one of {list(LOCK_PHASE)}, got {lock_axis!r}.")
+    phase = LOCK_PHASE[lock_axis]
+    if phase:
+        qubit.xy.frame_rotation_2pi(phase)
+    if rotary_echo:
+        if isinstance(duration, int):
+            first, second = duration // 2, duration - duration // 2
+        else:
+            if half_var is None:
+                raise ValueError(
+                    "half_var (a declared QUA int) is needed for the rotary echo with a QUA duration."
+                )
+            assign(half_var, duration >> 1)
+            first, second = half_var, duration - half_var
+        qubit.xy.play(operation, amplitude_scale=amplitude_scale, duration=first)
+        qubit.xy.frame_rotation_2pi(0.5)
+        qubit.xy.play(operation, amplitude_scale=amplitude_scale, duration=second)
+        qubit.xy.frame_rotation_2pi(-0.5)
+    else:
+        qubit.xy.play(operation, amplitude_scale=amplitude_scale, duration=duration)
+    if phase:
+        qubit.xy.frame_rotation_2pi(-phase)
 
 
 def play_dd_cw(
@@ -189,9 +317,8 @@ def play_dd_cw(
 ) -> None:
     """Continuous DD (spin lock) on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels wait.
 
-    The constant ``operation`` is stretched to the window, along ``lock_axis``; with ``rotary_echo`` its phase is
-    flipped by 180 deg halfway (two halves differing by at most one clock cycle). Without the operation, or for a
-    window too short for the pulse(s), it waits instead.
+    Plays play_dd_cw_drive over the whole window. Without the operation, or for a window too short for the pulse(s),
+    it waits instead.
     """
     duration_cc = int(duration_cc)
     if lock_axis not in LOCK_PHASE:
@@ -203,19 +330,7 @@ def play_dd_cw(
     others = _other_channel_names(qubit)
     if others:
         wait(duration_cc, *others)
-    phase = LOCK_PHASE[lock_axis]
-    if phase:
-        qubit.xy.frame_rotation_2pi(phase)
-    if rotary_echo:
-        first = duration_cc // 2
-        qubit.xy.play(operation, duration=first)
-        qubit.xy.frame_rotation_2pi(0.5)
-        qubit.xy.play(operation, duration=duration_cc - first)
-        qubit.xy.frame_rotation_2pi(-0.5)
-    else:
-        qubit.xy.play(operation, duration=duration_cc)
-    if phase:
-        qubit.xy.frame_rotation_2pi(-phase)
+    play_dd_cw_drive(qubit, duration_cc, operation, lock_axis, rotary_echo)
 
 
 @quam_dataclass
