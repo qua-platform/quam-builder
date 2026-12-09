@@ -540,14 +540,19 @@ class BaseQuamQD(QuamRoot):
             dac_channel = getattr(dac_info["driver"], dac_info["channel_method"])(
                 dac_spec.output_port
             )
+            # Preserve the saved voltage before binding the offset parameter,
+            # since the setter reads the current hardware voltage.
+            saved_voltage = getattr(ch, "current_external_voltage", None)
+
             ch.offset_parameter = getattr(dac_channel, dac_info["accessor"])
 
             if (
                 reset_voltages
-                and hasattr(ch, "current_external_voltage")
-                and ch.offset_parameter is not None
+                and saved_voltage is not None
+                and callable(ch.offset_parameter)
             ):
-                ch.offset_parameter(ch.current_external_voltage)
+                ch.offset_parameter(saved_voltage)
+                ch.current_external_voltage = float(ch.offset_parameter())
         for gate_set_id in self.virtual_gate_sets.keys():
             virtual_dc_set = self.virtual_dc_sets.get(gate_set_id, None)
             if virtual_dc_set is None:

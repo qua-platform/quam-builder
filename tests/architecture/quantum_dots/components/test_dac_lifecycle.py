@@ -219,3 +219,53 @@ def test_reconnect_closes_previous_driver(connected_machine: BaseQuamQD):
     assert first.closed
     assert first is not second
     assert not second.closed
+
+def test_connect_restores_saved_voltage(
+    machine_with_gated_dac: BaseQuamQD, closeable_dac_config: dict
+):
+    machine = machine_with_gated_dac
+    gate = machine.physical_channels["p1"]
+
+    gate.current_external_voltage = -0.5
+    machine.set_dac_config(closeable_dac_config)
+
+    machine.connect_to_external_source(reset_voltages=True)
+
+    driver = CloseableFakeDac.instances["main"]
+
+    assert driver.channel(1).dc_constant_V() == pytest.approx(-0.5)
+    assert gate.current_external_voltage == pytest.approx(-0.5)
+
+
+def test_connect_preserves_hardware_voltage_without_reset(
+    machine_with_gated_dac: BaseQuamQD, closeable_dac_config: dict
+):
+    machine = machine_with_gated_dac
+    gate = machine.physical_channels["p1"]
+
+    gate.current_external_voltage = -0.5
+    machine.set_dac_config(closeable_dac_config)
+
+    machine.connect_to_external_source(reset_voltages=False)
+
+    driver = CloseableFakeDac.instances["main"]
+
+    assert driver.channel(1).dc_constant_V() == pytest.approx(0.0)
+    assert gate.current_external_voltage == pytest.approx(0.0)
+
+
+def test_connect_skips_reset_when_no_saved_voltage(
+    machine_with_gated_dac: BaseQuamQD, closeable_dac_config: dict
+):
+    machine = machine_with_gated_dac
+    gate = machine.physical_channels["p1"]
+
+    gate.current_external_voltage = None
+    machine.set_dac_config(closeable_dac_config)
+
+    machine.connect_to_external_source(reset_voltages=True)
+
+    driver = CloseableFakeDac.instances["main"]
+
+    assert driver.channel(1).dc_constant_V() == pytest.approx(0.0)
+    assert gate.current_external_voltage == pytest.approx(0.0)
