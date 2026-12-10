@@ -139,6 +139,24 @@ def test_dd_macro_waits_until_calibrated_or_if_window_too_short():
     assert "play(" not in script and "wait(20" in script
 
 
+def test_dd_macro_rejects_pi_pulses_of_different_lengths():
+    q = _qubit()
+    q.xy.operations["y180"].length = T_PI + 8
+    q.macros["dd"] = DDMacro(sequence="XY4", tau=48e-9)
+    with pytest.raises(ValueError, match="pi pulses of XY4 must have the same length"):
+        _script(q, "dd", 500)
+
+
+def test_dd_macro_times_cpmg_with_the_y_pulse():
+    """CPMG plays only y180, so its length sets the spacing even if x180 differs."""
+    q = _qubit()
+    q.xy.operations["x180"].length = T_PI + 8
+    q.macros["dd"] = DDMacro(sequence="CPMG", tau=48e-9)
+    plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", _script(q, "dd", 432))
+    n = (432 // (2 * (24 + T_PI // 4))) * 2  # 6 blocks; 5 if timed with x180
+    assert plays == ["y180"] * n
+
+
 @pytest.mark.parametrize(
     "name, macro, real_time_function",
     [

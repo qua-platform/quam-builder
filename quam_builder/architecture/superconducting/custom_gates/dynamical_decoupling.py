@@ -225,6 +225,26 @@ def _fixed_duration_cc(duration_cc, macro: str, real_time_function: str) -> int:
     return int(duration_cc)
 
 
+def _pi_length_cc(qubit, sequence: str, names: Dict[str, str]) -> int:
+    """Length in clock cycles of the pi pulses ``sequence`` plays; they must all be equal and a multiple of 4 ns."""
+    lengths = {
+        names[op]: int(qubit.xy.operations[names[op]].length)
+        for op in get_dd_sequence(sequence).operations
+    }
+    if len(set(lengths.values())) > 1:
+        raise ValueError(
+            f"{qubit.name}: the pi pulses of {sequence} must have the same length, got "
+            + ", ".join(f"{op} {length} ns" for op, length in lengths.items())
+            + "."
+        )
+    pi_length_ns = next(iter(lengths.values()))
+    if pi_length_ns % 4:
+        raise ValueError(
+            f"{qubit.name}: the pi pulse length ({pi_length_ns} ns) must be a multiple of 4 ns."
+        )
+    return pi_length_ns // 4
+
+
 def _other_channel_names(qubit) -> List[str]:
     return [ch.name for ch in qubit.channels.values() if ch is not qubit.xy]
 
@@ -254,12 +274,9 @@ def play_dd(
     steps = None
     names = _pulse_names(pulse_names)
     if tau is not None:
-        pi_length_ns = int(qubit.xy.operations[names["x180"]].length)
-        if pi_length_ns % 4:
-            raise ValueError(
-                f"{qubit.name}: the pi pulse length ({pi_length_ns} ns) must be a multiple of 4 ns."
-            )
-        steps = dd_pulse_steps(duration_cc, sequence, _tau_cc(tau), pi_length_ns // 4)
+        steps = dd_pulse_steps(
+            duration_cc, sequence, _tau_cc(tau), _pi_length_cc(qubit, sequence, names)
+        )
     if steps is None:
         qubit.wait(duration_cc)
         return
