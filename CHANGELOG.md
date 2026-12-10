@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 ### Added
 
 - Optional `lru` drive on `BaseTransmon` and `LruMacro` (`custom_gates.lru`) for a microwave f-LRU (leakage reduction unit): pump, wait for the resonator to empty, virtual Z on the qubit drive.
+- Superconducting - dynamical decoupling during idle windows, as drop-in replacements for the `delay` macro: `DDMacro` (`qubit.macros["dd"]`, pulsed CPMG/XY4/XY8/XY16 with half-spacing `tau`, filling the window with whole blocks) and `DDCwMacro` (`qubit.macros["dd_cw"]`, continuous drive / spin locking with an optional rotary echo, strength set by the `dd_cw` operation on `qubit.xy`). New transmon fields `T2dd` and `T2dd_cw` hold the state-averaged coherence under each. Calibrated by the qua-libs pulsed (06c) and continuous (06d) dynamical decoupling nodes.
 
 ## [0.8.0] - 2026-12-04
 

@@ -59,6 +59,8 @@ All single-qubit macros operate on any `BaseTransmon` subtype (`FixedFrequencyTr
 
 `add_default_transmon_macros()` in `quam_builder.builder.superconducting.macros` seeds each transmon with the full set above, wired to the default pulse names added by `add_default_transmon_pulses()`.
 
+`DDMacro` (`"dd"`) and `DDCwMacro` (`"dd_cw"`) are opt-in replacements for `delay` that fill the idle window with dynamical decoupling. They take a fixed duration (Python int) only, not a real-time (QUA) one.
+
 ### Two-Qubit Macros (FluxTunableTransmonPair only)
 
 > **Note:** CZ gate macros are currently only supported for `FluxTunableTransmonPair`. `FixedFrequencyTransmonPair` receives no default two-qubit gate macros.
