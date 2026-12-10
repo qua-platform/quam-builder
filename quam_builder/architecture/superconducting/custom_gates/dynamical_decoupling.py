@@ -15,10 +15,15 @@ They are calibrated by the pulsed and continuous dynamical decoupling nodes (qua
 measures the same pulse train through ``play_dd_blocks``, and the continuous node the same drive through
 ``play_dd_cw_drive``. Until calibrated (``tau`` None, or no ``dd_cw`` operation),
 they simply wait.
+
+Both take a fixed ``duration`` (a Python int): the window is planned when the program is built, so unlike ``delay``
+they do not accept a real-time (QUA) duration. For a real-time number of blocks or drive duration, use
+``play_dd_blocks`` or ``play_dd_cw_drive``.
 """
 
 from contextlib import nullcontext
 from dataclasses import dataclass
+from numbers import Integral
 from typing import Dict, List, Optional, Tuple, Union
 
 from qm.qua import assign, for_, strict_timing_, wait
@@ -210,6 +215,16 @@ def play_dd_blocks(
             _play_steps(qubit, block, names)
 
 
+def _fixed_duration_cc(duration_cc, macro: str, real_time_function: str) -> int:
+    """``duration_cc`` as an int; raise a clear error for a real-time (QUA) duration."""
+    if not isinstance(duration_cc, Integral):
+        raise TypeError(
+            f"{macro} needs a fixed duration (a Python int, in clock cycles), got "
+            f"{type(duration_cc).__name__}. For a real-time duration use {real_time_function}."
+        )
+    return int(duration_cc)
+
+
 def _other_channel_names(qubit) -> List[str]:
     return [ch.name for ch in qubit.channels.values() if ch is not qubit.xy]
 
@@ -229,13 +244,13 @@ def play_dd(
 
     Args:
         qubit: The transmon.
-        duration_cc: Idle window in clock cycles (4 ns), a Python int.
+        duration_cc: Idle window in clock cycles (4 ns), a Python int (not a QUA expression; see play_dd_blocks).
         sequence: "CPMG", "XY4", "XY8" or "XY16".
         tau: Pulse half-spacing in s (rounded to the 4 ns clock). None waits instead.
         pulse_names: Maps the sequence's "x180"/"y180" to the qubit's operations (default: the same names).
         strict: Play the train under strict timing, so no gaps are added between pulses.
     """
-    duration_cc = int(duration_cc)
+    duration_cc = _fixed_duration_cc(duration_cc, "dd", "play_dd_blocks")
     steps = None
     names = _pulse_names(pulse_names)
     if tau is not None:
@@ -318,9 +333,9 @@ def play_dd_cw(
     """Continuous DD (spin lock) on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels wait.
 
     Plays play_dd_cw_drive over the whole window. Without the operation, or for a window too short for the pulse(s),
-    it waits instead.
+    it waits instead. ``duration_cc`` is a Python int (not a QUA expression; see play_dd_cw_drive).
     """
-    duration_cc = int(duration_cc)
+    duration_cc = _fixed_duration_cc(duration_cc, "dd_cw", "play_dd_cw_drive")
     if lock_axis not in LOCK_PHASE:
         raise ValueError(f"lock_axis must be one of {list(LOCK_PHASE)}, got {lock_axis!r}.")
     n_parts = 2 if rotary_echo else 1
@@ -339,6 +354,7 @@ class DDMacro(QubitMacro):
 
     ``apply(duration)`` replaces ``delay``: it fills ``duration`` clock cycles (4 ns) with whole blocks of
     ``sequence`` at half-spacing ``tau`` and splits the rest between the two ends. Its coherence is ``qubit.T2dd``.
+    ``duration`` must be a Python int; for a real-time duration use ``play_dd_blocks``.
 
     Attributes:
         sequence (str): "CPMG", "XY4", "XY8" or "XY16". Default is "XY4" (robust to pulse errors for any state).
@@ -372,7 +388,7 @@ class DDCwMacro(QubitMacro):
     ``apply(duration)`` replaces ``delay``: a constant drive along ``lock_axis`` for ``duration`` clock cycles (4 ns),
     with a rotary echo by default. The drive strength is the amplitude of ``qubit.xy.operations[operation]``. Its
     coherence is ``qubit.T2dd_cw``. Note that only with the rotary echo is a state perpendicular to the lock axis
-    refocused.
+    refocused. ``duration`` must be a Python int; for a real-time duration use ``play_dd_cw_drive``.
 
     Attributes:
         operation (str): Constant-envelope qubit.xy operation stretched over the window. Default is "dd_cw".

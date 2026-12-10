@@ -5,7 +5,7 @@ import re
 
 import pytest
 from qm import generate_qua_script
-from qm.qua import program
+from qm.qua import declare, program
 from quam.components.channels import Channel
 from quam.components.pulses import SquarePulse
 from quam.core import quam_dataclass
@@ -137,6 +137,22 @@ def test_dd_macro_waits_until_calibrated_or_if_window_too_short():
     q.macros["dd"] = DDMacro(tau=48e-9)
     script = _script(q, "dd", 20)  # shorter than one XY4 block
     assert "play(" not in script and "wait(20" in script
+
+
+@pytest.mark.parametrize(
+    "name, macro, real_time_function",
+    [
+        ("dd", DDMacro(tau=48e-9), "play_dd_blocks"),
+        ("dd_cw", DDCwMacro(), "play_dd_cw_drive"),
+    ],
+)
+def test_macros_reject_a_real_time_duration(name, macro, real_time_function):
+    q = _qubit()
+    q.macros[name] = macro
+    with program():
+        duration = declare(int)
+        with pytest.raises(TypeError, match=f"{name} needs a fixed duration.*{real_time_function}"):
+            q.macros[name].apply(duration)
 
 
 # --- Continuous ------------------------------------------------------------------------------------------------------
