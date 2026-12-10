@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Added
+
+- Optional `lru` drive on `BaseTransmon` and `LruMacro` (`custom_gates.lru`) for a microwave f-LRU (leakage reduction unit): pump, wait for the resonator to empty, virtual Z on the qubit drive.
+
 ## [0.8.0] - 2026-12-04
 
 > **⚠️ Quantum Dots (beta):** The quantum dots architecture and builder (`quam_builder.architecture.quantum_dots`, `quam_builder.builder.quantum_dots`) are in beta. APIs may change without a deprecation period, including in minor releases. If you plan to use them, please contact Quantum Machines first so we can support you and take your feedback into account.
