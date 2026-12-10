@@ -36,9 +36,17 @@ def lru_wait_ns(qubit, wait_ns=None) -> int:
 
     The wait lets the photon the pump leaves in the resonator decay before the next gate or the readout.
     It is rounded down to the 4 ns clock, and a wait under ``MIN_WAIT_NS`` is not played (0 is returned).
+
+    Raises:
+        ValueError: if ``wait_ns`` is None and the resonator has no ``depletion_time``.
     """
     if wait_ns is None:
         wait_ns = qubit.resonator.depletion_time
+        if wait_ns is None:
+            raise ValueError(
+                f"{qubit.name}: resonator.depletion_time is None; set it or give "
+                "LruMacro.wait_after_ns."
+            )
     wait_ns = int(wait_ns) // 4 * 4
     return wait_ns if wait_ns >= MIN_WAIT_NS else 0
 

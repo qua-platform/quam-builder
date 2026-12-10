@@ -136,6 +136,15 @@ def test_lru_wait_ns(wait_ns, expected):
     assert lru_wait_ns(machine.qubits["q0"], wait_ns) == expected
 
 
+def test_lru_wait_ns_without_depletion_time():
+    machine = _machine(with_lru=False)
+    q0 = machine.qubits["q0"]
+    q0.resonator.depletion_time = None
+    with pytest.raises(ValueError, match="q0: resonator.depletion_time is None"):
+        lru_wait_ns(q0)
+    assert lru_wait_ns(q0, 100) == 100  # an explicit wait still works
+
+
 def test_validate_lru_qubits():
     machine = _machine(with_lru=True)
     validate_lru_qubits([machine.qubits["q0"]])
