@@ -133,7 +133,22 @@ class VirtualDCSet(QuantumComponent):
         )
         return list(self.channels) + virtual_channels
 
-    def add_point(self, name: str, voltages: Dict[str, float], duration: int) -> None:
+    def add_point(
+        self,
+        name: str,
+        voltages: Dict[str, float],
+        duration: int,
+        relative_to_current: bool = False,
+    ) -> None:
+        """Register a named DC tuning point.
+
+        By default, voltages are stored as absolute DC values.
+        If relative_to_current is True, each supplied value is
+        interpreted as an offset from the current DC coordinate
+        of the corresponding physical or virtual gate.
+
+        The resulting absolute coordinates are stored in the point.
+        """
         invalid_channel_names = set(voltages) - set(self.valid_channel_names)
 
         if invalid_channel_names:
@@ -142,11 +157,21 @@ class VirtualDCSet(QuantumComponent):
                 f"'{name}' are not part of this VirtualDCSet."
             )
 
-        # Ensure macros dict exists if not handled by Pydantic model of QuantumComponent
+        if relative_to_current:
+            current_voltages = self.all_current_voltages
+            point_voltages = {
+                gate: current_voltages[gate] + float(delta) for gate, delta in voltages.items()
+            }
+        else:
+            point_voltages = {gate: float(value) for gate, value in voltages.items()}
+
         if not hasattr(self, "macros") or self.macros is None:
             self.macros: Dict[str, macro.QuamMacro] = {}
 
-        self.macros[name] = VoltageTuningPoint(voltages=voltages, duration=duration)
+        self.macros[name] = VoltageTuningPoint(
+            voltages=point_voltages,
+            duration=duration,
+        )
 
     def _validate_new_layer(
         self,
@@ -211,7 +236,6 @@ class VirtualDCSet(QuantumComponent):
                     f"source gate of a previous layer or a physical channel. "
                     f"Valid options are: {valid_target_options}"
                 )
-
 
         # Check 2: Each source gate must not be a source gate in any previous layer
         for sg in source_gates:
@@ -443,78 +467,149 @@ class VirtualDCSet(QuantumComponent):
 
         return base_resolved_voltages
 
-    def set_voltages(
-        self, voltages: Dict[str, float], requery: bool = True, resync: bool = True
+    def _validate_physical_deltas(
+        self,
+        current_voltages: Dict[str, float],
+        physical_deltas: Dict[str, float],
     ) -> None:
-        """
-        Input a dict of {name: voltage}, and internally this will resolve to a set of physical voltages
-        to be applied.
+        """Validate all resolved physical voltage changes before applying them."""
 
-        Args: 
-            - voltages: A dictionary of voltages (physical or virtual) to be applied via the DAC. Any virtual 
-            gate inputs will be resolved to a set of physical channel outputs, additively. 
-            - requery: A bool option, whether to re-query the DAC for the currently applied voltages. If False, then it 
-            will calculate the virtualized value using the currently cached value. 
-            - resync: A bool option, whether to re-query the DAC again AFTER applying all the voltages, in order to populate
-            the cached values. If False, then it will populate the cache using the calculated applied voltage. 
-        """
-        # Optionally requery the actual DAC. If False, then it will use the cached values. 
-        if requery:
-            current_volts_dict = self.all_current_voltages.copy()
-        else:
-            current_volts_dict = self._current_levels
+        for name, delta_v in physical_deltas.items():
+            current_v = current_voltages[name]
+            applied_total = current_v + delta_v
 
-        # The current physical outputs, in order to calculate the necessary delta_v
-        physical_voltages = {name: current_volts_dict[name] for name in self.channels}
+            if not np.isfinite(applied_total) or not np.isfinite(delta_v):
+                raise ValueError(f"Non-finite voltage or voltage change on channel {name}.")
 
-        # Calcualte the required voltage difference. This is specifically for virtualization - if we only cared about physical, we can skip this step. 
-        deltas = {}
-        for name, new_value in voltages.items():
-            old_value = current_volts_dict.get(name, 0.0)
-            deltas[name] = new_value - old_value
-        physical_deltas = self.resolve_voltages(deltas)
+            if not self.check_max_voltage:
+                continue
 
-        # Optionally include a check for the max voltage. This has to be a separate loop to the sequential setter loop, since we do not want 
-        # an error to arise half-way, leading to incomplete DAC voltage application and potentially an unknown charge state. 
-        if self.check_max_voltage: 
-            for name, delta_v in physical_deltas.items(): 
-                # First ensure that dac_spec exists. 
-                dac_spec = getattr(self.channels[name], "dac_spec", None)
-                if dac_spec is None: 
-                    warnings.warn(f"dac_spec for channel {name} not found. Skipping.")
-                    continue
+            dac_spec = getattr(self.channels[name], "dac_spec", None)
 
-                # Extract the voltage limits
-                limits = getattr(dac_spec, "limits", None)
-                max_v = limits.get("max_voltage", np.inf)
-                min_v = limits.get("min_voltage", -np.inf)
-                max_step_size = limits.get("max_step_size", None)
+            if dac_spec is None:
+                warnings.warn(f"dac_spec for channel {name} not found. Skipping.")
+                continue
 
-                if max_step_size is not None: 
-                    if abs(delta_v) > max_step_size: 
-                        raise ValueError(f"Resolved physical voltage change on channel {name} exceeds step size limit of ±{max_step_size}V. Tried to add {delta_v}V")
+            limits = dac_spec.limits
+            max_v = limits.get("max_voltage", None)
+            min_v = limits.get("min_voltage", None)
+            max_step_size = limits.get("max_step_size", None)
 
-                current_v = current_volts_dict[name]
-                applied_total = current_v + delta_v
-                if max_v is not None: 
-                    if applied_total > max_v: 
-                        raise ValueError(f"Resolved physical voltage on channel {name} exceeds limit of +{max_v}V. Tried to apply {applied_total}V")
-                if min_v is not None: 
-                    if applied_total < min_v: 
-                        raise ValueError(f"Resolved physical voltage on channel {name} exceeds limit of {min_v}V. Tried to apply {applied_total}V")
+            if max_step_size is not None and abs(delta_v) > max_step_size:
+                raise ValueError(
+                    f"Resolved physical voltage change on channel {name} "
+                    f"exceeds step size limit of ±{max_step_size}V. "
+                    f"Tried to add {delta_v}V"
+                )
 
-        # The setter loop
-        for name, delta in physical_deltas.items():
-            # current_volts_dict contains all the physical + virtual gates, and gated for requery already above. 
-            current_physical = current_volts_dict.get(name, 0.0)
-            self.channels[name].offset_parameter(current_physical + delta)
+            if max_v is not None and applied_total > max_v:
+                raise ValueError(
+                    f"Resolved physical voltage on channel {name} "
+                    f"exceeds limit of +{max_v}V. "
+                    f"Tried to apply {applied_total}V"
+                )
 
-            # Set the physical voltages dict here to the setter value, so that we can repopulate with the cache in-case of resync = False.
-            physical_voltages[name] = current_physical + delta
+            if min_v is not None and applied_total < min_v:
+                raise ValueError(
+                    f"Resolved physical voltage on channel {name} "
+                    f"exceeds limit of {min_v}V. "
+                    f"Tried to apply {applied_total}V"
+                )
+
+    def _apply_physical_deltas(
+        self,
+        current_voltages: Dict[str, float],
+        physical_deltas: Dict[str, float],
+        resync: bool = True,
+    ) -> None:
+        """Validate and apply physical voltage changes, then update the cache."""
+
+        physical_voltages = {name: current_voltages[name] for name in self.channels}
+
+        # Validate all channels before applying any voltage changes.
+        self._validate_physical_deltas(
+            current_voltages=physical_voltages,
+            physical_deltas=physical_deltas,
+        )
+
+        # Apply the resolved physical voltage changes.
+        for name, delta_v in physical_deltas.items():
+            target_voltage = physical_voltages[name] + delta_v
+            self.channels[name].offset_parameter(target_voltage)
+            physical_voltages[name] = target_voltage
+
+        # Update the physical and virtual voltage caches.
         if resync:
             self._current_levels = self.all_current_voltages.copy()
         else:
+            self._current_physical_voltages = physical_voltages.copy()
             self._current_levels = self._populate_virtual_gate_voltages(physical_voltages)
+
+    def set_voltages(
+        self,
+        voltages: Dict[str, float],
+        requery: bool = True,
+        resync: bool = True,
+    ) -> None:
+        """Set absolute physical or virtual voltage coordinates.
+
+        Args:
+            voltages: Absolute target voltages for physical or virtual gates.
+            requery: Query the DAC before calculating voltage changes.
+                If False, use the current VirtualDCSet cache.
+            resync: Query the DAC after applying the voltage changes.
+                If False, update the cache using the calculated voltages.
+        """
+
+        if requery:
+            current_volts_dict = self.all_current_voltages.copy()
+        else:
+            current_volts_dict = self._current_levels.copy()
+
+        # Convert absolute target voltages into voltage displacements.
+        deltas = {
+            name: new_value - current_volts_dict.get(name, 0.0)
+            for name, new_value in voltages.items()
+        }
+
+        physical_deltas = self.resolve_voltages(deltas)
+
+        self._apply_physical_deltas(
+            current_voltages=current_volts_dict,
+            physical_deltas=physical_deltas,
+            resync=resync,
+        )
+
+    def increment_voltages(
+        self,
+        voltages: Dict[str, float],
+        requery: bool = True,
+        resync: bool = True,
+    ) -> None:
+        """Apply relative voltage changes to physical or virtual gates.
+
+        Args:
+            voltages: Relative voltage displacements in volts.
+                Contributions from multiple gates are added together.
+            requery: Query the DAC before applying the voltage changes.
+                If False, use the current VirtualDCSet cache.
+            resync: Query the DAC after applying the voltage changes.
+                If False, update the cache using the calculated voltages.
+        """
+
+        if requery:
+            current_volts_dict = self.all_current_voltages.copy()
+        else:
+            current_volts_dict = self._current_levels.copy()
+
+        # The input voltages are already relative displacements.
+        physical_deltas = self.resolve_voltages(voltages)
+
+        self._apply_physical_deltas(
+            current_voltages=current_volts_dict,
+            physical_deltas=physical_deltas,
+            resync=resync,
+        )
 
     def get_voltage(self, name: str, requery: bool = False) -> float:
         """
