@@ -24,7 +24,7 @@ from qm.qua import declare, fixed, declare_stream
 
 from quam.serialisation import JSONSerialiser
 from quam.components import Octave, FrequencyConverter
-from quam.components import Channel, pulses
+from quam.components import Channel, DigitalOutputChannel, pulses
 from quam.components.ports import FEMPortsContainer, OPXPlusPortsContainer
 from quam.core import quam_dataclass, QuamRoot, QuamBase
 
@@ -94,6 +94,7 @@ class BaseQuamQD(QuamRoot):
     """
 
     physical_channels: Dict[str, Channel] = field(default_factory=dict)
+    trigger_channels: Dict[str, Channel] = field(default_factory=dict)
     global_gates: Dict[str, GlobalGate] = field(default_factory=dict)
 
     virtual_gate_sets: Dict[str, VirtualGateSet] = field(default_factory=dict)
@@ -144,6 +145,65 @@ class BaseQuamQD(QuamRoot):
             for macro in getattr(qubit, "macros", {}).values():
                 if hasattr(macro, "pulse_family"):
                     macro.pulse_family = family
+
+    def add_trigger_channel(
+        self,
+        name: str,
+        output_ports: Mapping[str, Union[Tuple[str, int], Tuple[str, int, int]]],
+        pulse_length_ns: int = 1000,
+    ) -> Channel:
+        """Register an independent digital trigger channel.
+
+        A single trigger operation activates all configured digital outputs.
+
+        Args:
+            name: Name of the trigger channel.
+            output_ports: Mapping of digital output names to OPX port addresses.
+                Use (controller, port) for OPX+ or
+                (controller, fem, port) for OPX1000.
+            pulse_length_ns: Duration of the digital trigger pulse in ns.
+
+        Returns:
+            The registered trigger channel.
+        """
+        if not isinstance(name, str) or not name:
+            raise ValueError("Trigger channel name must be a non-empty string.")
+
+        if name in self.trigger_channels or name in self.physical_channels:
+            raise ValueError(f"Channel '{name}' already exists.")
+
+        if not output_ports:
+            raise ValueError("At least one digital output port is required.")
+
+        if (
+            not isinstance(pulse_length_ns, int)
+            or isinstance(pulse_length_ns, bool)
+            or pulse_length_ns <= 0
+            or pulse_length_ns % 4 != 0
+        ):
+            raise ValueError("Pulse length must be a positive multiple of 4 ns.")
+
+        channel = Channel(
+            id=name,
+            digital_outputs={
+                output_name: DigitalOutputChannel(
+                    opx_output=port,
+                    delay=0,
+                    buffer=0,
+                )
+                for output_name, port in output_ports.items()
+            },
+            operations={
+                "trigger": pulses.Pulse(
+                    length=pulse_length_ns,
+                    digital_marker=[(1, 0)],
+                ),
+            },
+        )
+
+        self.trigger_channels[name] = channel
+
+        return channel
 
     @classmethod
     def get_serialiser(cls) -> JSONSerialiser:
@@ -328,9 +388,7 @@ class BaseQuamQD(QuamRoot):
             driver = info.get("driver")
             if driver is None:
                 continue
-            self._close_dac_driver(
-                driver, info.get("close_method"), dac_name=dac_name
-            )
+            self._close_dac_driver(driver, info.get("close_method"), dac_name=dac_name)
 
     def _get_virtual_gate_set(self, channel: Channel) -> VirtualGateSet:
         """Find the internal VirtualGateSet associated with a particular output channel"""
@@ -822,7 +880,7 @@ class BaseQuamQD(QuamRoot):
             id=gate_set_id,
             channels=channel_mapping,
             allow_rectangular_matrices=allow_rectangular_matrices,
-            check_max_voltage = check_max_voltage,
+            check_max_voltage=check_max_voltage,
         )
 
         for layer in vgs.layers:
