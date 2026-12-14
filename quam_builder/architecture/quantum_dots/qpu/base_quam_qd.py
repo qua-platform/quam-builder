@@ -24,7 +24,7 @@ from qm.qua import declare, fixed, declare_stream
 
 from quam.serialisation import JSONSerialiser
 from quam.components import Octave, FrequencyConverter
-from quam.components import Channel, pulses
+from quam.components import Channel, DigitalOutputChannel, pulses
 from quam.components.ports import FEMPortsContainer, OPXPlusPortsContainer
 from quam.core import quam_dataclass, QuamRoot, QuamBase
 
@@ -94,6 +94,7 @@ class BaseQuamQD(QuamRoot):
     """
 
     physical_channels: Dict[str, Channel] = field(default_factory=dict)
+    trigger_channels: Dict[str, Channel] = field(default_factory=dict)
     global_gates: Dict[str, GlobalGate] = field(default_factory=dict)
 
     virtual_gate_sets: Dict[str, VirtualGateSet] = field(default_factory=dict)
@@ -116,11 +117,11 @@ class BaseQuamQD(QuamRoot):
     dac_config: Dict[str, Any] = field(default_factory=dict)
 
     DEFAULT_QDAC_CONFIG: ClassVar[Dict[str, Any]] = {
-    "channel_method": "channel",
-    "accessor": "dc_constant_V",
-    "is_qdac": True,
-    "close_method": "close",
-}
+        "channel_method": "channel",
+        "accessor": "dc_constant_V",
+        "is_qdac": True,
+        "close_method": "close",
+    }
 
     ports: Union[FEMPortsContainer, OPXPlusPortsContainer] = None
 
@@ -151,6 +152,65 @@ class BaseQuamQD(QuamRoot):
             for macro in getattr(qubit, "macros", {}).values():
                 if hasattr(macro, "pulse_family"):
                     macro.pulse_family = family
+
+    def add_trigger_channel(
+        self,
+        name: str,
+        output_ports: Mapping[str, Union[Tuple[str, int], Tuple[str, int, int]]],
+        pulse_length_ns: int = 1000,
+    ) -> Channel:
+        """Register an independent digital trigger channel.
+
+        A single trigger operation activates all configured digital outputs.
+
+        Args:
+            name: Name of the trigger channel.
+            output_ports: Mapping of digital output names to OPX port addresses.
+                Use (controller, port) for OPX+ or
+                (controller, fem, port) for OPX1000.
+            pulse_length_ns: Duration of the digital trigger pulse in ns.
+
+        Returns:
+            The registered trigger channel.
+        """
+        if not isinstance(name, str) or not name:
+            raise ValueError("Trigger channel name must be a non-empty string.")
+
+        if name in self.trigger_channels or name in self.physical_channels:
+            raise ValueError(f"Channel '{name}' already exists.")
+
+        if not output_ports:
+            raise ValueError("At least one digital output port is required.")
+
+        if (
+            not isinstance(pulse_length_ns, int)
+            or isinstance(pulse_length_ns, bool)
+            or pulse_length_ns <= 0
+            or pulse_length_ns % 4 != 0
+        ):
+            raise ValueError("Pulse length must be a positive multiple of 4 ns.")
+
+        channel = Channel(
+            id=name,
+            digital_outputs={
+                output_name: DigitalOutputChannel(
+                    opx_output=port,
+                    delay=0,
+                    buffer=0,
+                )
+                for output_name, port in output_ports.items()
+            },
+            operations={
+                "trigger": pulses.Pulse(
+                    length=pulse_length_ns,
+                    digital_marker=[(1, 0)],
+                ),
+            },
+        )
+
+        self.trigger_channels[name] = channel
+
+        return channel
 
     @classmethod
     def get_serialiser(cls) -> JSONSerialiser:
@@ -271,14 +331,11 @@ class BaseQuamQD(QuamRoot):
         specs = [
             ch.dac_spec
             for ch in self.physical_channels.values()
-            if getattr(ch, "dac_spec", None) is not None
-            and ch.dac_spec.dac_name == dac_name
+            if getattr(ch, "dac_spec", None) is not None and ch.dac_spec.dac_name == dac_name
         ]
 
         if not specs:
-            raise ValueError(
-                f"No physical channels are mapped to DAC {dac_name!r}."
-            )
+            raise ValueError(f"No physical channels are mapped to DAC {dac_name!r}.")
 
         # Explicit user configuration takes priority.
         config = self.dac_config.get(dac_name)
@@ -296,7 +353,7 @@ class BaseQuamQD(QuamRoot):
             "Please provide a custom DAC configuration "
             "using set_dac_config(...)."
         )
-    
+
     def bind_external_source(
         self,
         driver: Any,
@@ -304,7 +361,7 @@ class BaseQuamQD(QuamRoot):
         reset_voltages: bool = False,
         close_on_disconnect: bool = False,
         *,
-        save_config: bool = True
+        save_config: bool = True,
     ) -> None:
         """Bind an existing external DAC driver to the physical channels.
 
@@ -392,13 +449,8 @@ class BaseQuamQD(QuamRoot):
         existing_info = self.dacs.get(dac_name)
 
         # Avoid silently replacing an existing driver connection.
-        if (
-            existing_info is not None
-            and existing_info["driver"] is not driver
-        ):
-            raise ValueError(
-                f"A different driver is already registered for {dac_name!r}."
-            )
+        if existing_info is not None and existing_info["driver"] is not driver:
+            raise ValueError(f"A different driver is already registered for {dac_name!r}.")
 
         channel_method = getattr(driver, config["channel_method"])
 
@@ -415,9 +467,7 @@ class BaseQuamQD(QuamRoot):
             parameter = getattr(dac_channel, config["accessor"])
 
             if not callable(parameter):
-                raise TypeError(
-                    f"Offset parameter for {channel.id!r} must be callable."
-                )
+                raise TypeError(f"Offset parameter for {channel.id!r} must be callable.")
 
             bindings.append((channel, parameter))
 
@@ -427,11 +477,7 @@ class BaseQuamQD(QuamRoot):
             "channel_method": config["channel_method"],
             "accessor": config["accessor"],
             "is_qdac": config.get("is_qdac", False),
-            "close_method": (
-                config.get("close_method")
-                if close_on_disconnect
-                else None
-            ),
+            "close_method": (config.get("close_method") if close_on_disconnect else None),
         }
 
         # Step 3: Bind all physical channels belonging to this DAC.
@@ -470,7 +516,6 @@ class BaseQuamQD(QuamRoot):
             # Remove the empty default placeholder.
             if self.dac_config.get("qdac") is None:
                 self.dac_config.pop("qdac", None)
-
 
     def connect_to_external_source(
         self,
@@ -546,11 +591,7 @@ class BaseQuamQD(QuamRoot):
 
             ch.offset_parameter = getattr(dac_channel, dac_info["accessor"])
 
-            if (
-                reset_voltages
-                and saved_voltage is not None
-                and callable(ch.offset_parameter)
-            ):
+            if reset_voltages and saved_voltage is not None and callable(ch.offset_parameter):
                 ch.offset_parameter(saved_voltage)
                 ch.current_external_voltage = float(ch.offset_parameter())
         for gate_set_id in self.virtual_gate_sets.keys():
@@ -573,9 +614,7 @@ class BaseQuamQD(QuamRoot):
             driver = info.get("driver")
             if driver is None:
                 continue
-            self._close_dac_driver(
-                driver, info.get("close_method"), dac_name=dac_name
-            )
+            self._close_dac_driver(driver, info.get("close_method"), dac_name=dac_name)
 
     def _get_virtual_gate_set(self, channel: Channel) -> VirtualGateSet:
         """Find the internal VirtualGateSet associated with a particular output channel"""
@@ -1067,7 +1106,7 @@ class BaseQuamQD(QuamRoot):
             id=gate_set_id,
             channels=channel_mapping,
             allow_rectangular_matrices=allow_rectangular_matrices,
-            check_max_voltage = check_max_voltage,
+            check_max_voltage=check_max_voltage,
         )
 
         for layer in vgs.layers:
