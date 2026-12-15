@@ -71,7 +71,7 @@ def _config():
 
 
 @pytest.fixture(scope="module")
-def plateaus(qmm_saas):
+def plateaus(qmm):
     """Simulate once; return the DAC plateau level of every amp(+a) and amp(-a) play."""
     with qua.program() as prog:
         for a in AMPS:
@@ -79,7 +79,7 @@ def plateaus(qmm_saas):
             qua.play("pulse" * qua.amp(float(-a)), "el")
 
     duration_ns = 2 * N_AMPS * PLAY_NS + 400
-    job = qmm_saas.simulate(_config(), prog, SimulationConfig(duration=duration_ns // 4))
+    job = qmm.simulate(_config(), prog, SimulationConfig(duration=duration_ns // 4))
     job.wait_until("Done")
     sample = np.asarray(job.get_simulated_samples().con1.analog["5-1"])
 

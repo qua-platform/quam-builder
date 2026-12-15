@@ -4,7 +4,7 @@
 program ever reaches the device (the observed plateaus match ``floor(x * 2**16) / 2**16``
 exactly). The hardware-only question lives in ``test_dac_rounding_raw_qua.py``.
 
-These tests use the QM SaaS simulator (``qmm_saas`` fixture), exact equality on the raw
+These tests use the QM SaaS simulator (``qmm`` fixture), exact equality on the raw
 simulated samples, and finally the thing we care about most: the compensation pulse must
 cancel what was actually output.
 
@@ -38,7 +38,7 @@ def _first_nonzero(sample):
 
 
 @pytest.mark.parametrize("voltage", VOLTAGES)
-def test_plus_minus_channels_are_exact_negatives(qmm_saas, machine, voltage):
+def test_plus_minus_channels_are_exact_negatives(qmm, machine, voltage):
     """ch1 steps to +V and ch2 steps to -V at the same time: the DAC samples must be
     exact negatives of each other (bit-exact, no tolerance)."""
     _zero_attenuation(machine)
@@ -47,7 +47,7 @@ def test_plus_minus_channels_are_exact_negatives(qmm_saas, machine, voltage):
         seq.step_to_voltages(voltages={"ch1": voltage, "ch2": -voltage}, duration=HOLD_NS)
         seq.step_to_voltages(voltages={"ch1": 0, "ch2": 0}, duration=16)
 
-    _, samples = simulate_program(qmm_saas, machine, program, simulation_duration=2000)
+    _, samples = simulate_program(qmm, machine, program, simulation_duration=2000)
     ch1 = samples.con1.analog["5-6"]
     ch2 = samples.con1.analog["5-3"]
 
@@ -61,7 +61,7 @@ def test_plus_minus_channels_are_exact_negatives(qmm_saas, machine, voltage):
 
 
 @pytest.mark.parametrize("voltage", VOLTAGES)
-def test_net_zero_pulse_integrates_to_zero(qmm_saas, machine, voltage):
+def test_net_zero_pulse_integrates_to_zero(qmm, machine, voltage):
     """+V for HOLD_NS then -V for HOLD_NS is net-zero by construction, so the sum of
     the DAC samples must be exactly 0. Truncation leaves ~ -1/2 LSB * N_samples."""
     _zero_attenuation(machine)
@@ -71,7 +71,7 @@ def test_net_zero_pulse_integrates_to_zero(qmm_saas, machine, voltage):
         seq.step_to_voltages(voltages={"ch1": -voltage, "ch2": -voltage}, duration=HOLD_NS)
         seq.step_to_voltages(voltages={"ch1": 0, "ch2": 0}, duration=16)
 
-    _, samples = simulate_program(qmm_saas, machine, program, simulation_duration=2000)
+    _, samples = simulate_program(qmm, machine, program, simulation_duration=2000)
 
     for name, sample in samples.con1.analog.items():
         sample = np.asarray(sample)
@@ -95,7 +95,7 @@ COMP_SLACK_VNS = 0.01
 
 
 @pytest.mark.parametrize("voltage", VOLTAGES)
-def test_compensation_cancels_what_was_actually_output(qmm_saas, machine, voltage):
+def test_compensation_cancels_what_was_actually_output(qmm, machine, voltage):
     """Tight version of ``validate_compensation``: the integral of the *simulated output*
     (step + compensation pulse) must be ~0, not merely below the 1.0 V*sample used elsewhere."""
     _zero_attenuation(machine)
@@ -105,7 +105,7 @@ def test_compensation_cancels_what_was_actually_output(qmm_saas, machine, voltag
         seq.apply_compensation_pulse(max_voltage=0.05)
         seq.step_to_voltages(voltages={"ch1": 0, "ch2": 0}, duration=16)
 
-    _, samples = simulate_program(qmm_saas, machine, program, simulation_duration=3000)
+    _, samples = simulate_program(qmm, machine, program, simulation_duration=3000)
 
     failures = []
     for name, sample in samples.con1.analog.items():
@@ -128,3 +128,40 @@ def test_compensation_cancels_what_was_actually_output(qmm_saas, machine, voltag
         if abs(residual_vns) >= allowed_vns:
             failures.append(f"{name}: {residual_vns:+.3e} V*ns (allowed {allowed_vns:.3e})")
     assert not failures, f"compensation residual for V={voltage}: {'; '.join(failures)}"
+
+
+LONG_STEPS = [(0.3, 3000), (0.1, 4000), (-0.05, 2000), (0.2, 1000)]  # (V, ns), 1400 V*ns net
+
+
+def test_compensation_is_not_short_for_long_sequence(qmm, machine):
+    """Multi-us sequence, ~28 us compensation pulse. A fixed-ns correction of the pulse length
+    must not turn into a systematic shortfall on long pulses: the residual has to stay within
+    the amplitude-quantisation bound (half a 2**-10 V step times the duration) plus 0.2 % of
+    the area for step-edge effects the tracker does not model."""
+    _zero_attenuation(machine)
+    max_voltage = 0.05
+    with qua.program() as program:
+        seq = machine.gate_set.new_sequence(track_integrated_voltage=True)
+        for level, duration in LONG_STEPS:
+            seq.step_to_voltages(voltages={"ch1": level, "ch2": -level}, duration=duration)
+        seq.apply_compensation_pulse(max_voltage=max_voltage)
+        seq.step_to_voltages(voltages={"ch1": 0, "ch2": 0}, duration=16)
+
+    steps_ns = sum(d for _, d in LONG_STEPS)
+    _, samples = simulate_program(qmm, machine, program, simulation_duration=60000)
+
+    failures = []
+    for name, sample in samples.con1.analog.items():
+        sample = np.asarray(sample)
+        t0 = _first_nonzero(sample)
+        area_vns = abs(float(np.sum(sample[t0 : t0 + steps_ns * SAMPLES_PER_NS]))) / SAMPLES_PER_NS
+        comp_ns = np.count_nonzero(sample[t0:]) / SAMPLES_PER_NS - steps_ns
+        residual_vns = float(np.sum(sample)) / SAMPLES_PER_NS
+        allowed_vns = 0.5 * COMP_AMP_STEP_V * comp_ns + 0.002 * area_vns
+        print(
+            f"{name}: steps area={area_vns:.3f} V*ns, comp={comp_ns:.0f} ns, "
+            f"residual={residual_vns:+.3e} V*ns (allowed {allowed_vns:.3e})"
+        )
+        if abs(residual_vns) > allowed_vns:
+            failures.append(f"{name}: {residual_vns:+.3e} V*ns (allowed {allowed_vns:.3e})")
+    assert not failures, "; ".join(failures)
