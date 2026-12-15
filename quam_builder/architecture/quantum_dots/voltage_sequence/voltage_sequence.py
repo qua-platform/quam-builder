@@ -57,6 +57,8 @@ __all__ = [
 MIN_PULSE_DURATION_NS = 16
 CLOCK_CYCLE_NS = 4
 COMPENSATION_SCALING_FACTOR = 1.0 / INTEGRATED_VOLTAGE_SCALING_FACTOR
+# Extra clock cycles a QUA-variable-duration play holds its level (see apply_compensation_pulse).
+COMPENSATION_PLAY_OVERHEAD_CYCLES = 2
 MIN_COMPENSATION_DURATION_NS = 16
 DEFAULT_QUA_COMPENSATION_DURATION_NS = 48
 DEFAULT_PULSE_NAME = "default_pulse"
@@ -77,6 +79,7 @@ def _bitshift_amplitude_scale(delta_v, log2_inv_wf, inv_wf_amplitude):
             return delta_v << shift
         return delta_v >> (-shift)
     return delta_v * inv_wf_amplitude
+
 
 def round_amplitude(level):
     """
@@ -141,11 +144,11 @@ class VoltageSequence:
             inside QUA loops and switch/case blocks. Defaults to True.
             Set to False only if you need pure Python-mode tracking for
             a program with no QUA control flow around voltage operations.
-            limit_play_commands: When True, it will use the influence_map stored in the gate_set 
-            to suppress play commands from outputs where the desired output resolves to 
-            less than the resolution of the OPX output. This ensures that sparse virtual 
-            matrices don't produce a huge number of zero-amplitude play commands, 
-            saturating the OPX memory. 
+            limit_play_commands: When True, it will use the influence_map stored in the gate_set
+            to suppress play commands from outputs where the desired output resolves to
+            less than the resolution of the OPX output. This ensures that sparse virtual
+            matrices don't produce a huge number of zero-amplitude play commands,
+            saturating the OPX memory.
         """
         self.gate_set: GateSet = gate_set
         self._update_baseband_pulse_amplitude()
@@ -960,19 +963,24 @@ class VoltageSequence:
                 # few clock cycles and leaves that much area uncompensated.
                 amp_scale_in = self._get_temp_qua_var(f"{channel_obj.name}_comp_scale_in", fixed)
                 amp_scale_out = self._get_temp_qua_var(f"{channel_obj.name}_comp_scale_out", fixed)
-                self._assign_step_amplitude_scale(
-                    channel_obj, q_comp_amp - current_v, amp_scale_in
-                )
+                self._assign_step_amplitude_scale(channel_obj, q_comp_amp - current_v, amp_scale_in)
                 self._assign_step_amplitude_scale(channel_obj, -q_comp_amp, amp_scale_out)
 
                 min_duration_cycles = (
                     channel_obj.operations[DEFAULT_PULSE_NAME].length // CLOCK_CYCLE_NS
                 )
+                # A play whose duration is a QUA variable holds the sticky level for
+                # COMPENSATION_PLAY_OVERHEAD_CYCLES extra cycles before the next play can
+                # start (strict_timing_ reports "gap of at least 2 cycle(s)"; with a
+                # compile-time duration there is no gap). Shorten the command by the
+                # same amount so the pulse lasts exactly q_comp_dur_4ns.
+                comp_cycles = self._get_temp_qua_var(f"{channel_obj.name}_comp_cycles", int)
+                assign(comp_cycles, (q_comp_dur_4ns >> 2) - COMPENSATION_PLAY_OVERHEAD_CYCLES)
                 with if_(q_comp_dur_4ns > 0):
                     channel_obj.play(
                         DEFAULT_PULSE_NAME,
                         amplitude_scale=amp_scale_in,
-                        duration=q_comp_dur_4ns >> 2,
+                        duration=comp_cycles,
                         validate=False,
                     )
                     if return_to_zero:
@@ -1017,9 +1025,7 @@ class VoltageSequence:
             return None
         sticky_durations = [
             int(sticky.duration)
-            for sticky in (
-                getattr(ch, "sticky", None) for ch in self.gate_set.channels.values()
-            )
+            for sticky in (getattr(ch, "sticky", None) for ch in self.gate_set.channels.values())
             if sticky is not None and getattr(sticky, "duration", None) is not None
         ]
         return max(sticky_durations) if sticky_durations else MIN_PULSE_DURATION_NS
