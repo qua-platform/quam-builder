@@ -90,11 +90,7 @@ def qmm_saas():
             f"QM SaaS simulator instance failed to start (expires_at={instance.expires_at})"
         )
     try:
-        yield QuantumMachinesManager(
-            host=instance.host,
-            port=instance.port,
-            connection_headers=instance.default_connection_headers,
-        )
+        yield QuantumMachinesManager(**instance.qmm_connection_params)
     finally:
         instance.close()
         client.close_all()
