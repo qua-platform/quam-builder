@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+> **⚠️ Compatibility:** a state holding an `EchoMacro` can't be loaded by quam-builder 0.9.0 or older.
+
+### Added
+
+- Superconducting - `EchoMacro` (`qubit.macros["dd_echo"]`): a fixed, even number of pi pulses (default 2, a double echo) spread evenly over any idle window, the fallback when pulsed or continuous DD does not beat the echo. `qubit.macros["dd"]` can be a reference to the variant in use (`dd_echo`, `dd_pulsed` or `dd_cw`), like a CZ pointing at one implementation.
+
+### Changed
+
+- Superconducting - `DDMacro` is documented as `qubit.macros["dd_pulsed"]`; `macros["dd"]` is the reference to the selected idle protection.
+
 ## [0.9.0] - 2026-12-10
 
 > **⚠️ Compatibility:** a state saved with this version contains `lru`, `T2dd` and `T2dd_cw` on every transmon and can't be loaded by quam-builder 0.8.0 or older (`Unexpected attribute 'lru'`). Upgrade every user of a shared state (e.g. IQCC) together.

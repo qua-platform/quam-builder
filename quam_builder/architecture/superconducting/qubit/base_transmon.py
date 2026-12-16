@@ -50,7 +50,7 @@ class BaseTransmon(Qubit):
         T1 (float): The transmon T1 in seconds. Default is None.
         T2ramsey (float): The transmon T2* in seconds.
         T2echo (float): The transmon T2 in seconds.
-        T2dd (float): Coherence time in s while idling under pulsed dynamical decoupling (``macros["dd"]``):
+        T2dd (float): Coherence time in s while idling under pulsed dynamical decoupling (``macros["dd_pulsed"]``):
             the state-averaged decay time, 2 / (1/T2_parallel + 1/T2_perpendicular) for states parallel and
             perpendicular to the pulse axis, at the macro's sequence and tau. Default is None.
         T2dd_cw (float): Coherence time in s while idling under continuous dynamical decoupling, i.e. spin

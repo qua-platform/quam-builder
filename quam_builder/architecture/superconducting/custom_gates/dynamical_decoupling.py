@@ -1,8 +1,12 @@
 """Dynamical decoupling (DD) during idle windows, as drop-in replacements for the ``delay`` macro.
 
-Two macros fill an idle window of ``duration`` clock cycles (4 ns) on ``qubit.xy`` instead of waiting:
+Three macros fill an idle window of ``duration`` clock cycles (4 ns) on ``qubit.xy`` instead of waiting. A qubit can
+hold several and a reference ``qubit.macros["dd"] = "#./<variant>"`` to the one in use (like a CZ pointing at one of its
+implementations), so code calling ``dd`` never changes when the choice does:
 
-- ``DDMacro`` (``qubit.macros["dd"]``), pulsed DD: a train of evenly spaced pi pulses following a sequence (CPMG, XY4,
+- ``EchoMacro`` (``qubit.macros["dd_echo"]``): a fixed number of pi pulses (default 2, a double echo) spread evenly over
+  any window. Needs no calibration beyond the pi pulse; its coherence is ``qubit.T2echo``.
+- ``DDMacro`` (``qubit.macros["dd_pulsed"]``), pulsed DD: a train of evenly spaced pi pulses following a sequence (CPMG, XY4,
   XY8, XY16), with half-spacing ``tau``. Pulses are ``2 tau + t_pi`` apart (centre to centre); the train holds as many
   whole blocks of the sequence as fit, and the remaining time is split between the two ends, so the train stays
   symmetric (an echo). Its coherence is ``qubit.T2dd``.
@@ -10,13 +14,13 @@ Two macros fill an idle window of ``duration`` clock cycles (4 ns) on ``qubit.xy
   axis for the whole window, with an optional rotary echo (drive phase flipped by 180 deg halfway). The drive strength
   is the amplitude of the ``dd_cw`` operation on ``qubit.xy``. Its coherence is ``qubit.T2dd_cw``.
 
-Both wait on the qubit's other channels for the same duration, so the qubit's timeline is the same as with ``delay``.
-They are calibrated by the pulsed and continuous dynamical decoupling nodes (qua-libs 06c and 06d); the pulsed node
+All three wait on the qubit's other channels for the same duration, so the qubit's timeline is the same as with ``delay``.
+``dd_pulsed`` and ``dd_cw`` are calibrated by the pulsed and continuous dynamical decoupling nodes (qua-libs 06c and 06d); the pulsed node
 measures the same pulse train through ``play_dd_blocks``, and the continuous node the same drive through
 ``play_dd_cw_drive``. Until calibrated (``tau`` None, or no ``dd_cw`` operation),
 they simply wait.
 
-Both take a fixed ``duration`` (a Python int): the window is planned when the program is built, so unlike ``delay``
+All three take a fixed ``duration`` (a Python int): the window is planned when the program is built, so unlike ``delay``
 they do not accept a real-time (QUA) duration. For a real-time number of blocks or drive duration, use
 ``play_dd_blocks`` or ``play_dd_cw_drive``.
 """
@@ -35,6 +39,7 @@ __all__ = [
     "DDSequence",
     "DDMacro",
     "DDCwMacro",
+    "EchoMacro",
     "MIN_WAIT_CC",
     "dd_block_steps",
     "dd_pulse_steps",
@@ -367,7 +372,7 @@ def play_dd_cw(
 
 @quam_dataclass
 class DDMacro(QubitMacro):
-    """Pulsed dynamical decoupling during an idle window. Stored as ``qubit.macros["dd"]``.
+    """Pulsed dynamical decoupling during an idle window. Stored as ``qubit.macros["dd_pulsed"]``.
 
     ``apply(duration)`` replaces ``delay``: it fills ``duration`` clock cycles (4 ns) with whole blocks of
     ``sequence`` at half-spacing ``tau`` and splits the rest between the two ends. Its coherence is ``qubit.T2dd``.
@@ -421,3 +426,39 @@ class DDCwMacro(QubitMacro):
 
     def apply(self, duration: int, **kwargs) -> None:
         play_dd_cw(self.qubit, duration, self.operation, self.lock_axis, self.rotary_echo)
+
+
+@quam_dataclass
+class EchoMacro(QubitMacro):
+    """A fixed number of pi pulses spread evenly over an idle window. Stored as ``qubit.macros["dd_echo"]``.
+
+    ``apply(duration)`` replaces ``delay``: ``n_pulses`` pi pulses, tau - P - 2 tau - ... - P - tau, with tau following
+    the window, so any window gets the same echo. Two pulses (the default) are a double Hahn echo, which leaves the
+    qubit where it started; it is the fallback when pulsed or continuous DD does not beat the echo. Its coherence is
+    ``qubit.T2echo``. ``duration`` must be a Python int.
+
+    Attributes:
+        n_pulses (int): Number of pi pulses, even. Default is 2.
+        pi_pulse (str): The qubit.xy operation used for the pi pulses. Default is "y180".
+        strict (bool): Play the pulses under strict timing. Default is True.
+    """
+
+    n_pulses: int = 2
+    pi_pulse: str = "y180"
+    strict: bool = True
+
+    def apply(self, duration: int, **kwargs) -> None:
+        if not isinstance(self.n_pulses, Integral) or self.n_pulses < 2 or self.n_pulses % 2:
+            raise ValueError(f"n_pulses must be an even int >= 2, got {self.n_pulses!r}.")
+        duration_cc = _fixed_duration_cc(duration, "dd_echo", "play_dd_blocks")
+        names = {"y180": self.pi_pulse}
+        # Largest tau that fits n_pulses in the window; play_dd then fits exactly n_pulses / 2 CPMG blocks
+        tau_cc = (duration_cc - self.n_pulses * _pi_length_cc(self.qubit, "CPMG", names)) // (
+            2 * self.n_pulses
+        )
+        if tau_cc < MIN_WAIT_CC:
+            self.qubit.wait(duration_cc)
+            return
+        play_dd(
+            self.qubit, duration_cc, "CPMG", 4e-9 * tau_cc, pulse_names=names, strict=self.strict
+        )

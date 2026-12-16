@@ -16,6 +16,7 @@ from quam_builder.architecture.superconducting.custom_gates.lru import LruMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (
     DDMacro,
     DDCwMacro,
+    EchoMacro,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "LruMacro",
     "DDMacro",
     "DDCwMacro",
+    "EchoMacro",
 ]
