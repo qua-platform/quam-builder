@@ -387,17 +387,16 @@ class BaseQuamQD(QuamRoot):
                 Defaults to True.
         """
 
-        # Discover DAC names from the physical channel mapping.
+        # Discover DAC names from all registered DC channels.
         available_dac_names = list(
             dict.fromkeys(
                 ch.dac_spec.dac_name
-                for ch in self.physical_channels.values()
-                if getattr(ch, "dac_spec", None) is not None
+                for ch in self.dc_channels.values()
             )
         )
 
         if not available_dac_names:
-            raise ValueError("No DACs are mapped to physical channels.")
+            raise ValueError("No DACs are mapped to DC channels.")
 
         # Infer the DAC name when only one DAC is mapped.
         if dac_name is None:
@@ -492,22 +491,8 @@ class BaseQuamQD(QuamRoot):
                 parameter(saved_voltage)
                 channel.current_external_voltage = float(parameter())
 
-        # Step 4: Refresh only gate sets whose channels are fully bound.
-        for gate_set_id, gate_set in self.virtual_gate_sets.items():
-            all_channels_bound = all(
-                callable(getattr(channel, "offset_parameter", None))
-                for channel in gate_set.channels.values()
-            )
-
-            if not all_channels_bound:
-                continue
-
-            virtual_dc_set = self.virtual_dc_sets.get(gate_set_id)
-
-            if virtual_dc_set is None:
-                self.create_virtual_dc_set(gate_set_id=gate_set_id)
-            else:
-                virtual_dc_set.all_current_voltages
+        # Step 4: Initialize or refresh virtual DC sets.
+        self._initialize_virtual_dc_sets()
 
         # Step 5: Retain the generated connection configuration.
         if persistent_config is not None:
@@ -594,12 +579,7 @@ class BaseQuamQD(QuamRoot):
             if reset_voltages and saved_voltage is not None and callable(ch.offset_parameter):
                 ch.offset_parameter(saved_voltage)
                 ch.current_external_voltage = float(ch.offset_parameter())
-        for gate_set_id in self.virtual_gate_sets.keys():
-            virtual_dc_set = self.virtual_dc_sets.get(gate_set_id, None)
-            if virtual_dc_set is None:
-                self.create_virtual_dc_set(gate_set_id=gate_set_id)
-            else:
-                virtual_dc_set.all_current_voltages
+        self._initialize_virtual_dc_sets()
 
     def disconnect_from_external_source(self) -> None:
         """Close ethernet/USB (or equivalent) connections for all connected DAC drivers.
@@ -1021,6 +1001,72 @@ class BaseQuamQD(QuamRoot):
             processed_voltages[gate_name] = voltage
 
         return self.virtual_gate_sets[gate_set_id].add_point(name, processed_voltages, duration)
+
+    def _initialize_virtual_dc_sets(self) -> None:
+        """Initialize missing virtual DC sets and refresh existing ones.
+
+        Existing virtual DC sets retain their channels and virtualization layers.
+
+        For a single VGS, the default VDS includes all registered DC channels.
+
+        For multiple VGSs, each missing VDS is initialized from its corresponding
+        VGS without automatically assigning additional DC-only gates.
+
+        Initialization is deferred until all required channels are bound.
+        """
+        dc_channels = self.dc_channels
+        single_vgs = len(self.virtual_gate_sets) == 1
+
+        # Refresh existing virtual DC sets without modifying their structure.
+        for vds in self.virtual_dc_sets.values():
+            channels = list(vds.channels.values())
+
+            if channels and all(
+                callable(ch.offset_parameter)
+                for ch in channels
+            ):
+                _ = vds.all_current_voltages
+
+        # Initialize missing virtual DC sets.
+        for gate_set_id, vgs in self.virtual_gate_sets.items():
+            if gate_set_id in self.virtual_dc_sets:
+                continue
+
+            channels = list(vgs.channels.values())
+
+            # All VGS channels must support DC control.
+            if not channels or not all(
+                dc_channels.get(ch.name) is ch
+                for ch in channels
+            ):
+                continue
+
+            additional_mapping = {}
+
+            if single_vgs:
+                existing_channels = {
+                    ch.name for ch in channels
+                }
+
+                additional_mapping = {
+                    f"virtual_{name}": gate
+                    for name, gate in dc_channels.items()
+                    if name not in existing_channels
+                }
+
+            # Wait until all required DC channels are bound.
+            required_channels = channels + list(additional_mapping.values())
+
+            if not all(
+                callable(ch.offset_parameter)
+                for ch in required_channels
+            ):
+                continue
+
+            self.create_virtual_dc_set(
+                gate_set_id=gate_set_id,
+                additional_virtual_channel_mapping=additional_mapping or None,
+            )
 
     def create_virtual_gate_set(
         self,
