@@ -1,8 +1,8 @@
-"""VoltageSequence level quantization (library side, NOT the PRD-2941 hardware issue).
+"""VoltageSequence level quantization (library side, independent of the hardware DAC).
 
 ``round_amplitude`` floors Python voltages to a 2**-16 grid, so r(-x) != -r(x) before the
 program ever reaches the device (the observed plateaus match ``floor(x * 2**16) / 2**16``
-exactly). The hardware-only question lives in ``test_dac_rounding_raw_qua.py``.
+exactly).
 
 These tests use the QM SaaS simulator (``qmm`` fixture), exact equality on the raw
 simulated samples, and finally the thing we care about most: the compensation pulse must
