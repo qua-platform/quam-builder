@@ -1408,102 +1408,193 @@ class BaseQuamQD(QuamRoot):
         channels: List[Channel],
         matrix: Union[List[List[float]], np.ndarray],
         target: Literal["both", "opx", "dc"] = "both",
+        *,
+        virtual_gate_set_name: Optional[str] = None,
     ) -> None:
-        """Write a block of the compensation layer.
+        """Update a block of the compensation layer.
 
-        The matrix uses the same layout as ``VirtualGateSet.add_layer`` and
-        ``VirtualDCSet.add_layer``: one row per virtual gate and one column per
-        physical channel, with ``V_virtual = M @ V_physical``. Row order is
-        ``virtual_names``. Column order is ``channels``. The block does not
-        have to be square.
-
-        Args:
-            virtual_names: Virtual gates (matrix rows) in one VirtualGateSet.
-            channels: Physical channels (matrix columns) in that same set.
-            matrix: Block to write, shape ``(len(virtual_names), len(channels))``.
-            target: ``"opx"`` writes the VirtualGateSet, ``"dc"`` writes the
-                VirtualDCSet, ``"both"`` writes both.
+        The matrix convention is V_virtual = M @ V_physical.
+        Rows correspond to virtual_names and columns correspond to channels.
         """
+
+        if target not in ("both", "opx", "dc"):
+            raise ValueError(f"Invalid target: {target}")
+
+        if not virtual_names or not channels:
+            raise ValueError("Virtual names and channels must not be empty.")
+
+        channel_names = [channel.name for channel in channels]
+
+        if len(set(virtual_names)) != len(virtual_names):
+            raise ValueError("Duplicate virtual gate names.")
+
+        if len(set(channel_names)) != len(channel_names):
+            raise ValueError("Duplicate physical channel names.")
+
         sub = np.asarray(matrix, dtype=float)
-        if sub.shape != (len(virtual_names), len(channels)):
+        expected_shape = (len(virtual_names), len(channel_names))
+
+        if sub.shape != expected_shape:
             raise ValueError(
-                "Sub-matrix shape mismatch: expected "
-                f"({len(virtual_names)}, {len(channels)}) "
-                "[virtual_names x channels], got "
-                f"{tuple(sub.shape)}"
+                f"Sub-matrix shape mismatch: expected {expected_shape}, got {sub.shape}"
             )
 
-        # Use the first element in the channels list to find relevant VirtualGateSet. All virtual names and channels should be in the same VirtualGateSet anyway
-        vgs = self._get_virtual_gate_set(channels[0])
-        source_gates = vgs.layers[0].source_gates
+        if not np.all(np.isfinite(sub)):
+            raise ValueError("Sub-matrix contains non-finite values.")
 
-        # Create a mapping of virtual gate : corresponding index in the full matrix.
-        source_index = {name: i for i, name in enumerate(source_gates)}
+        def resolve_gate_set(gate_sets, set_type, set_name=None):
+            if set_name is not None:
+                if set_name not in gate_sets:
+                    raise ValueError(f"No such {set_type}: {set_name}")
+                return gate_sets[set_name]
 
-        missing_virtual_names = [v for v in virtual_names if v not in source_gates]
-        if missing_virtual_names:
-            raise ValueError(
-                f"Virtual Gate(s) not in VirtualGateSet {vgs.id}: {missing_virtual_names}"
+            candidates = []
+
+            for gate_set in gate_sets.values():
+                if not gate_set.layers:
+                    continue
+
+                layer = gate_set.layers[0]
+
+                if (
+                    all(name in layer.source_gates for name in virtual_names)
+                    and all(name in layer.target_gates for name in channel_names)
+                ):
+                    candidates.append(gate_set)
+
+            if not candidates:
+                raise ValueError(
+                    f"No {set_type} contains all requested virtual gates and channels."
+                )
+
+            if len(candidates) > 1:
+                raise ValueError(
+                    f"Multiple {set_type}s match. Please specify virtual_gate_set_name."
+                )
+
+            return candidates[0]
+
+        def prepare_matrix(gate_set):
+            if not gate_set.layers:
+                raise ValueError(f"Gate set {gate_set.id} has no compensation layer.")
+
+            layer = gate_set.layers[0]
+
+            row_index = {name: i for i, name in enumerate(layer.source_gates)}
+            column_index = {name: i for i, name in enumerate(layer.target_gates)}
+
+            missing_virtual = [name for name in virtual_names if name not in row_index]
+            missing_physical = [name for name in channel_names if name not in column_index]
+
+            if missing_virtual or missing_physical:
+                raise ValueError(
+                    f"Missing gates in {gate_set.id}: "
+                    f"virtual={missing_virtual}, physical={missing_physical}"
+                )
+
+            full_matrix = np.asarray(layer.matrix, dtype=float).copy()
+
+            rows = [row_index[name] for name in virtual_names]
+            columns = [column_index[name] for name in channel_names]
+
+            full_matrix[np.ix_(rows, columns)] = sub
+
+            if not np.all(np.isfinite(full_matrix)):
+                raise ValueError(f"Matrix in {gate_set.id} contains non-finite values.")
+
+            if full_matrix.shape[0] != full_matrix.shape[1]:
+                raise ValueError(f"Compensation matrix in {gate_set.id} must be square.")
+
+            if np.linalg.matrix_rank(full_matrix) != full_matrix.shape[0]:
+                raise ValueError(f"Compensation matrix in {gate_set.id} is singular.")
+
+            return layer, full_matrix.tolist()
+
+        updates = []
+
+        if target in ("opx", "both"):
+            vgs = resolve_gate_set(
+                self.virtual_gate_sets, "VirtualGateSet", virtual_gate_set_name
             )
+            updates.append(prepare_matrix(vgs))
 
-        def create_new_matrix(full_matrix):
-            # Row = virtual source, column = physical target, as in add_layer.
-            for subspace_i, virtual_name in enumerate(virtual_names):
-                full_matrix_i = source_index[virtual_name]
-                for subspace_j, channel in enumerate(channels):
-                    # Layer 0 pairs each physical channel with one virtual gate, so
-                    # the channel's column is that virtual gate's index.
-                    paired_virtual_name = self._get_virtual_name(channel)
-                    full_matrix_j = source_index[paired_virtual_name]
-                    full_matrix[full_matrix_i][full_matrix_j] = sub[subspace_i, subspace_j]
-            return full_matrix
+        if target in ("dc", "both"):
+            dc_set_name = vgs.id if target == "both" else virtual_gate_set_name
 
-        if target == "opx" or target == "both":
-            full_matrix = create_new_matrix([row[:] for row in vgs.layers[0].matrix])
-            vgs.layers[0].matrix = full_matrix
-        if target == "dc" or target == "both":
-            full_matrix = create_new_matrix(
-                [row[:] for row in self.virtual_dc_sets[vgs.id].layers[0].matrix]
+            vds = resolve_gate_set(
+                self.virtual_dc_sets, "VirtualDCSet", dc_set_name
             )
-            self.virtual_dc_sets[vgs.id].layers[0].matrix = full_matrix
+            updates.append(prepare_matrix(vds))
+
+        # Apply updates only after all candidate matrices have been validated.
+        for layer, new_matrix in updates:
+            layer.matrix = new_matrix
 
     def update_full_cross_compensation(
         self,
-        compensation_matrix: List[List[float]],
-        virtual_gate_set_name: str = None,
+        compensation_matrix: Union[List[List[float]], np.ndarray],
+        virtual_gate_set_name: Optional[str] = None,
         target: Literal["both", "opx", "dc"] = "both",
     ) -> None:
-        """Replace the compensation layer matrix.
+        """Replace the full compensation matrix of the selected gate set.
 
-        ``compensation_matrix`` uses the ``add_layer`` layout: one row per
-        source gate and one column per target gate, with
-        ``V_source = M @ V_target``. On the compensation layer that is one
-        row per virtual gate and one column per physical channel, in the
-        layer's own gate order.
+        The matrix convention is V_virtual = M @ V_physical.
 
-        Args:
-            compensation_matrix: Full matrix written onto layer 0.
-            virtual_gate_set_name: VirtualGateSet to edit. The first one is
-                used when this is omitted.
-            target: ``"opx"``, ``"dc"``, or ``"both"``.
+        For target="opx" or target="both", the input matrix follows the
+        VirtualGateSet source and target gate ordering.
+
+        For target="dc", the input matrix follows the VirtualDCSet ordering.
+
+        When target="both", only the coefficients shared with the
+        VirtualGateSet are updated in the VirtualDCSet. Additional
+        DC-only coefficients are preserved.
         """
 
-        if (
-            virtual_gate_set_name is not None
-            and virtual_gate_set_name not in self.virtual_gate_sets
-        ):
-            raise ValueError(f"No such VirtualGateSet. Received {virtual_gate_set_name}")
-        if virtual_gate_set_name is None:
-            virtual_gate_set_name = next(iter(self.virtual_gate_sets.keys()))
+        if target not in ("both", "opx", "dc"):
+            raise ValueError(f"Invalid target: {target}")
 
-        if target == "opx" or target == "both":
-            self.virtual_gate_sets[virtual_gate_set_name].layers[0].matrix = [
-                row[:] for row in compensation_matrix
-            ]
-        if target == "dc" or target == "both":
-            self.virtual_dc_sets[virtual_gate_set_name].layers[0].matrix = [
-                row[:] for row in compensation_matrix
-            ]
+        # Select the reference gate set.
+        if target == "dc":
+            gate_sets = self.virtual_dc_sets
+            set_type = "VirtualDCSet"
+        else:
+            gate_sets = self.virtual_gate_sets
+            set_type = "VirtualGateSet"
+
+        if not gate_sets:
+            raise ValueError(f"No {set_type} is available.")
+
+        if virtual_gate_set_name is None:
+            virtual_gate_set_name = next(iter(gate_sets))
+
+        if virtual_gate_set_name not in gate_sets:
+            raise ValueError(
+                f"No such {set_type}: {virtual_gate_set_name}"
+            )
+
+        gate_set = gate_sets[virtual_gate_set_name]
+
+        if not gate_set.layers:
+            raise ValueError(
+                f"Gate set {virtual_gate_set_name} has no compensation layer."
+            )
+
+        layer = gate_set.layers[0]
+
+        virtual_names = list(layer.source_gates)
+        channels = [
+            gate_set.channels[name]
+            for name in layer.target_gates
+        ]
+
+        # Reuse the validated submatrix update API.
+        self.update_cross_compensation_submatrix(
+            virtual_names=virtual_names,
+            channels=channels,
+            matrix=compensation_matrix,
+            target=target,
+            virtual_gate_set_name=virtual_gate_set_name,
+        )
 
     def step_to_voltage(
         self, voltages: Dict, default_to_zero: bool = False, gate_set_name: str = None
