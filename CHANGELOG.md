@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
-- Superconducting - `EchoMacro` (`qubit.macros["dd_echo"]`): a fixed, even number of pi pulses (default 2, a double echo) spread evenly over any idle window, the fallback when pulsed or continuous DD does not beat the echo. `qubit.macros["dd"]` can be a reference to the variant in use (`dd_echo`, `dd_pulsed` or `dd_cw`), like a CZ pointing at one implementation.
+- Superconducting - `EchoMacro` (`qubit.macros["dd_echo"]`): a fixed number of pi pulses (default 2, a double echo) spread evenly over any idle window, the fallback when pulsed or continuous DD does not beat the echo. One pulse is a Hahn echo; an odd number leaves the qubit flipped (track it, e.g. in a Pauli frame). `qubit.macros["dd"]` can be a reference to the variant in use (`dd_echo`, `dd_pulsed` or `dd_cw`), like a CZ pointing at one implementation.
 
 ### Fixed
 

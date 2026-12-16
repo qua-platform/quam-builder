@@ -339,7 +339,7 @@ def test_double_echo_is_centred():
 
 
 @pytest.mark.parametrize("duration_cc", [250, 251, 1000, 4001])
-@pytest.mark.parametrize("n_pulses", [2, 4, 6])
+@pytest.mark.parametrize("n_pulses", [1, 2, 3, 4, 6])
 def test_echo_has_n_pulses_evenly_spread_over_the_window(n_pulses, duration_cc):
     q = _qubit()
     q.macros["dd_echo"] = EchoMacro(n_pulses=n_pulses)
@@ -348,18 +348,27 @@ def test_echo_has_n_pulses_evenly_spread_over_the_window(n_pulses, duration_cc):
     assert len([w for w in steps if w[2]]) == n_pulses
     assert sum(waits) + n_pulses * T_PI // 4 == duration_cc
     inner, first, last = waits[1:-1], waits[0], waits[-1]
-    assert len(set(inner)) == 1  # 2 tau apart
-    assert (
-        abs(first - last) <= 1 and 2 * min(first, last) >= inner[0]
-    )  # symmetric ends, each at least tau
+    assert len(set(inner)) == (1 if n_pulses > 1 else 0)  # 2 tau apart
+    assert abs(first - last) <= 1  # symmetric ends
+    if inner:
+        assert 2 * min(first, last) >= inner[0]  # each end at least tau
 
 
-@pytest.mark.parametrize("n_pulses", [0, 1, 3, 2.0])
-def test_echo_needs_an_even_number_of_pulses(n_pulses):
+@pytest.mark.parametrize("n_pulses", [0, -1, 2.0])
+def test_echo_needs_a_positive_int_number_of_pulses(n_pulses):
     q = _qubit()
     q.macros["dd_echo"] = EchoMacro(n_pulses=n_pulses)
     with pytest.raises(ValueError, match="n_pulses"):
         _script(q, "dd_echo", 400)
+
+
+def test_hahn_echo_is_one_centred_pulse():
+    """1 pulse of 12 cc in 400 cc: tau = (400 - 12) // 2 = 194 -> 194 - P - 194."""
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro(n_pulses=1)
+    steps = _xy_steps(_script(q, "dd_echo", 400))
+    assert [int(w[1]) for w in steps if w[0]] == [194, 194]
+    assert [w[3] for w in steps if w[2]] == ["y180"]
 
 
 def test_echo_macro_plays_two_pulses_in_any_window():

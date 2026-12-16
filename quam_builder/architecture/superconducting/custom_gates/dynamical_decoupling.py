@@ -439,11 +439,13 @@ class EchoMacro(QubitMacro):
 
     ``apply(duration)`` replaces ``delay``: ``n_pulses`` pi pulses, tau - P - 2 tau - ... - P - tau, with tau following
     the window, so any window gets the same echo. Two pulses (the default) are a double Hahn echo, which leaves the
-    qubit where it started; it is the fallback when pulsed or continuous DD does not beat the echo. Its coherence is
-    ``qubit.T2echo``. ``duration`` must be a Python int.
+    qubit where it started; it is the fallback when pulsed or continuous DD does not beat the echo. An odd number (e.g.
+    one, the Hahn echo) leaves the qubit flipped by a pi rotation, which the caller has to track (e.g. in a Pauli
+    frame). With 2 or more pulses this is CPMG with tau set by the window, where ``DDMacro`` keeps tau fixed and lets
+    the number of pulses follow the window. Its coherence is ``qubit.T2echo``. ``duration`` must be a Python int.
 
     Attributes:
-        n_pulses (int): Number of pi pulses, even. Default is 2.
+        n_pulses (int): Number of pi pulses, >= 1; odd numbers leave the qubit flipped. Default is 2.
         pi_pulse (str): The qubit.xy operation used for the pi pulses. Default is "y180".
         strict (bool): Play the pulses under strict timing. Default is True.
     """
@@ -453,17 +455,21 @@ class EchoMacro(QubitMacro):
     strict: bool = True
 
     def apply(self, duration: int, **kwargs) -> None:
-        if not isinstance(self.n_pulses, Integral) or self.n_pulses < 2 or self.n_pulses % 2:
-            raise ValueError(f"n_pulses must be an even int >= 2, got {self.n_pulses!r}.")
+        n = self.n_pulses
+        if not isinstance(n, Integral) or n < 1:
+            raise ValueError(f"n_pulses must be an int >= 1, got {n!r}.")
         duration_cc = _fixed_duration_cc(duration, "dd_echo", "play_dd_blocks")
-        names = {"y180": self.pi_pulse}
-        # Largest tau that fits n_pulses in the window; play_dd then fits exactly n_pulses / 2 CPMG blocks
-        tau_cc = (duration_cc - self.n_pulses * _pi_length_cc(self.qubit, "CPMG", names)) // (
-            2 * self.n_pulses
-        )
+        pi_cc = _pi_length_cc(self.qubit, "CPMG", {"y180": self.pi_pulse})
+        # Largest tau that fits: tau + rest/2 - P - 2 tau - ... - P - tau + rest/2
+        tau_cc = (duration_cc - n * pi_cc) // (2 * n)
         if tau_cc < MIN_WAIT_CC:
             self.qubit.wait(duration_cc)
             return
-        play_dd(
-            self.qubit, duration_cc, "CPMG", 4e-9 * tau_cc, pulse_names=names, strict=self.strict
-        )
+        rest = duration_cc - n * (2 * tau_cc + pi_cc)
+        steps: List[tuple] = [("wait", tau_cc + rest // 2)]
+        for i in range(n):
+            steps.append(("play", "pi", 0.0))
+            steps.append(("wait", 2 * tau_cc if i < n - 1 else tau_cc + rest - rest // 2))
+        with strict_timing_() if self.strict else nullcontext():
+            _play_steps(self.qubit, steps, {"pi": self.pi_pulse})
+        _align_other_channels(self.qubit)
