@@ -10,7 +10,7 @@ from quam.components.channels import Channel
 from quam.components.pulses import SquarePulse
 from quam.core import quam_dataclass
 
-from quam_builder.architecture.superconducting.custom_gates import DDCwMacro, DDMacro
+from quam_builder.architecture.superconducting.custom_gates import DDCwMacro, DDMacro, EchoMacro
 from quam_builder.architecture.superconducting.custom_gates.dynamical_decoupling import (
     DD_SEQUENCES,
     dd_block_steps,
@@ -53,6 +53,17 @@ def _script(qubit, macro: str, duration: int) -> str:
 
 def _waits(steps):
     return [s[1] for s in steps if s[0] == "wait"]
+
+
+def _aligned_after_drive(script):
+    """The resonator is aligned to the end of the drive (after the last xy play), not waited on beforehand."""
+    align = re.search(r"align\(['\"]q0\.xy['\"], ['\"]q0\.rr['\"]\)", script)
+    last_play = max(m.end() for m in re.finditer(r"play\(", script))
+    return (
+        align is not None
+        and align.start() > last_play
+        and not re.search(r"wait\(\d+, ['\"]q0\.rr['\"]\)", script)
+    )
 
 
 # --- Fields ---------------------------------------------------------------------------------------------------------
@@ -116,9 +127,7 @@ def test_dd_macro_plays_the_sequence_and_other_channels_wait():
     plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", script)
     n = (500 // (4 * (24 + 12))) * 4  # whole XY4 blocks in 2 us
     assert plays == ["x180", "y180"] * (n // 2)
-    assert re.search(
-        r"wait\(500, ['\"]q0\.rr['\"]\)", script
-    )  # resonator idles for the same window
+    assert _aligned_after_drive(script)  # resonator idles for the same window
 
 
 def test_dd_macro_uses_the_qubit_pulse_names():
@@ -192,7 +201,7 @@ def test_dd_cw_macro_rotary_echo():
         -0.5,
         -0.25,
     ]  # lock along y, echo flip, restore
-    assert re.search(r"wait\(501, ['\"]q0\.rr['\"]\)", script)
+    assert _aligned_after_drive(script)
 
 
 def test_dd_cw_macro_without_echo_and_along_x():
@@ -305,3 +314,95 @@ def test_play_dd_cw_drive_needs_half_var_for_qua_echo():
     with pytest.raises(ValueError, match="half_var"):
         with program():
             play_dd_cw_drive(q, declare(int, value=100), rotary_echo=True)
+
+
+# --- Echo: a fixed number of pulses spread over any window ----------------------------------------------------------
+
+
+def _plays(script):
+    return re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", script)
+
+
+def _xy_steps(script):
+    """xy waits and plays in program order (waits in clock cycles)."""
+    return re.findall(
+        r"(wait)\((\d+), ['\"]q0\.xy['\"]\)|(play)\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", script
+    )
+
+
+def test_double_echo_is_centred():
+    """2 pulses of 12 cc in 400 cc: tau = (400/2 - 12)/2 = 94 -> 94 - P - 188 - P - 94."""
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro()
+    waits = [int(w[1]) for w in _xy_steps(_script(q, "dd_echo", 400)) if w[0]]
+    assert waits == [94, 188, 94]
+
+
+@pytest.mark.parametrize("duration_cc", [250, 251, 1000, 4001])
+@pytest.mark.parametrize("n_pulses", [1, 2, 3, 4, 6])
+def test_echo_has_n_pulses_evenly_spread_over_the_window(n_pulses, duration_cc):
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro(n_pulses=n_pulses)
+    steps = _xy_steps(_script(q, "dd_echo", duration_cc))
+    waits = [int(w[1]) for w in steps if w[0]]
+    assert len([w for w in steps if w[2]]) == n_pulses
+    assert sum(waits) + n_pulses * T_PI // 4 == duration_cc
+    inner, first, last = waits[1:-1], waits[0], waits[-1]
+    assert len(set(inner)) == (1 if n_pulses > 1 else 0)  # 2 tau apart
+    assert abs(first - last) <= 1  # symmetric ends
+    if inner:
+        assert 2 * min(first, last) >= inner[0]  # each end at least tau
+
+
+@pytest.mark.parametrize("n_pulses", [0, -1, 2.0])
+def test_echo_needs_a_positive_int_number_of_pulses(n_pulses):
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro(n_pulses=n_pulses)
+    with pytest.raises(ValueError, match="n_pulses"):
+        _script(q, "dd_echo", 400)
+
+
+def test_hahn_echo_is_one_centred_pulse():
+    """1 pulse of 12 cc in 400 cc: tau = (400 - 12) // 2 = 194 -> 194 - P - 194."""
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro(n_pulses=1)
+    steps = _xy_steps(_script(q, "dd_echo", 400))
+    assert [int(w[1]) for w in steps if w[0]] == [194, 194]
+    assert [w[3] for w in steps if w[2]] == ["y180"]
+
+
+def test_echo_macro_plays_two_pulses_in_any_window():
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro()
+    for duration in (200, 2000, 20000):
+        script = _script(q, "dd_echo", duration)
+        assert _plays(script) == ["y180", "y180"]
+        assert _aligned_after_drive(script)
+    script = _script(q, "dd_echo", 30)  # too short for two pulses
+    assert "play(" not in script and "wait(30" in script
+
+
+def test_echo_macro_uses_its_pi_pulse():
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro(n_pulses=4, pi_pulse="x180")
+    assert _plays(_script(q, "dd_echo", 2000)) == ["x180"] * 4
+
+
+def test_dd_reference_selects_the_variant():
+    """macros["dd"] is a reference, like a CZ pointing at one of its implementations."""
+    q = _qubit()
+    q.macros["dd_echo"] = EchoMacro()
+    q.macros["dd_pulsed"] = DDMacro(sequence="XY4", tau=48e-9)
+    q.macros["dd_cw"] = DDCwMacro()
+    q.macros["dd"] = "#./dd_echo"
+    assert q.macros["dd"] is q.macros["dd_echo"] and _plays(_script(q, "dd", 1000)) == [
+        "y180",
+        "y180",
+    ]
+    q.macros["dd"] = "#./dd_pulsed"
+    assert len(_plays(_script(q, "dd", 1000))) > 2
+    q.macros["dd"] = "#./dd_cw"
+    assert "dd_cw" in _script(q, "dd", 1000) and not _plays(
+        _script(q, "dd", 1000)
+    )  # the lock, no pi pulses
+    assert q.macros.get_raw_value("dd") == "#./dd_cw"
