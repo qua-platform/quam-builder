@@ -55,6 +55,17 @@ def _waits(steps):
     return [s[1] for s in steps if s[0] == "wait"]
 
 
+def _aligned_after_drive(script):
+    """The resonator is aligned to the end of the drive (after the last xy play), not waited on beforehand."""
+    align = re.search(r"align\(['\"]q0\.xy['\"], ['\"]q0\.rr['\"]\)", script)
+    last_play = max(m.end() for m in re.finditer(r"play\(", script))
+    return (
+        align is not None
+        and align.start() > last_play
+        and not re.search(r"wait\(\d+, ['\"]q0\.rr['\"]\)", script)
+    )
+
+
 # --- Fields ---------------------------------------------------------------------------------------------------------
 
 
@@ -116,9 +127,7 @@ def test_dd_macro_plays_the_sequence_and_other_channels_wait():
     plays = re.findall(r"play\(['\"]([^'\"]+)['\"], ['\"]q0\.xy['\"]\)", script)
     n = (500 // (4 * (24 + 12))) * 4  # whole XY4 blocks in 2 us
     assert plays == ["x180", "y180"] * (n // 2)
-    assert re.search(
-        r"wait\(500, ['\"]q0\.rr['\"]\)", script
-    )  # resonator idles for the same window
+    assert _aligned_after_drive(script)  # resonator idles for the same window
 
 
 def test_dd_macro_uses_the_qubit_pulse_names():
@@ -192,7 +201,7 @@ def test_dd_cw_macro_rotary_echo():
         -0.5,
         -0.25,
     ]  # lock along y, echo flip, restore
-    assert re.search(r"wait\(501, ['\"]q0\.rr['\"]\)", script)
+    assert _aligned_after_drive(script)
 
 
 def test_dd_cw_macro_without_echo_and_along_x():
@@ -359,7 +368,7 @@ def test_echo_macro_plays_two_pulses_in_any_window():
     for duration in (200, 2000, 20000):
         script = _script(q, "dd_echo", duration)
         assert _plays(script) == ["y180", "y180"]
-        assert re.search(rf"wait\({duration}, ['\"]q0\.rr['\"]\)", script)
+        assert _aligned_after_drive(script)
     script = _script(q, "dd_echo", 30)  # too short for two pulses
     assert "play(" not in script and "wait(30" in script
 

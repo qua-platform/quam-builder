@@ -14,7 +14,9 @@ implementations), so code calling ``dd`` never changes when the choice does:
   axis for the whole window, with an optional rotary echo (drive phase flipped by 180 deg halfway). The drive strength
   is the amplitude of the ``dd_cw`` operation on ``qubit.xy``. Its coherence is ``qubit.T2dd_cw``.
 
-All three wait on the qubit's other channels for the same duration, so the qubit's timeline is the same as with ``delay``.
+All three then align the qubit's other channels to the end of the drive, so the qubit's timeline is the same as with
+``delay``, also when the drive shares a core with another channel (a wait on that channel would run first and double the
+window).
 ``dd_pulsed`` and ``dd_cw`` are calibrated by the pulsed and continuous dynamical decoupling nodes (qua-libs 06c and 06d); the pulsed node
 measures the same pulse train through ``play_dd_blocks``, and the continuous node the same drive through
 ``play_dd_cw_drive``. Until calibrated (``tau`` None, or no ``dd_cw`` operation),
@@ -30,7 +32,7 @@ from dataclasses import dataclass
 from numbers import Integral
 from typing import Dict, List, Optional, Tuple, Union
 
-from qm.qua import assign, for_, strict_timing_, wait
+from qm.qua import align, assign, for_, strict_timing_
 from quam.components.macro import QubitMacro
 from quam.core import quam_dataclass
 
@@ -254,6 +256,13 @@ def _other_channel_names(qubit) -> List[str]:
     return [ch.name for ch in qubit.channels.values() if ch is not qubit.xy]
 
 
+def _align_other_channels(qubit) -> None:
+    """Hold the qubit's other channels until the drive ends (like delay), whether or not they share its core."""
+    others = _other_channel_names(qubit)
+    if others:
+        align(qubit.xy.name, *others)
+
+
 def play_dd(
     qubit,
     duration_cc: int,
@@ -262,7 +271,7 @@ def play_dd(
     pulse_names: Optional[Dict[str, str]] = None,
     strict: bool = True,
 ) -> None:
-    """Pulsed DD on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels wait.
+    """Pulsed DD on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels are aligned to its end.
 
     Fills the window with as many whole blocks as fit (the train of play_dd_blocks) and splits the rest between the two
     ends. A window shorter than one block, or tau None, waits instead.
@@ -285,11 +294,9 @@ def play_dd(
     if steps is None:
         qubit.wait(duration_cc)
         return
-    others = _other_channel_names(qubit)
-    if others:
-        wait(duration_cc, *others)
     with strict_timing_() if strict else nullcontext():
         _play_steps(qubit, steps, names)
+    _align_other_channels(qubit)
 
 
 LOCK_PHASE = {"x": 0.0, "y": 0.25}  # in units of 2 pi
@@ -352,7 +359,7 @@ def play_dd_cw(
     lock_axis: str = "y",
     rotary_echo: bool = True,
 ) -> None:
-    """Continuous DD (spin lock) on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels wait.
+    """Continuous DD (spin lock) on ``qubit.xy`` for ``duration_cc`` clock cycles; the qubit's other channels are aligned to its end.
 
     Plays play_dd_cw_drive over the whole window. Without the operation, or for a window too short for the pulse(s),
     it waits instead. ``duration_cc`` is a Python int (not a QUA expression; see play_dd_cw_drive).
@@ -364,10 +371,8 @@ def play_dd_cw(
     if operation not in qubit.xy.operations or duration_cc < n_parts * MIN_WAIT_CC:
         qubit.wait(duration_cc)
         return
-    others = _other_channel_names(qubit)
-    if others:
-        wait(duration_cc, *others)
     play_dd_cw_drive(qubit, duration_cc, operation, lock_axis, rotary_echo)
+    _align_other_channels(qubit)
 
 
 @quam_dataclass

@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 - Superconducting - `EchoMacro` (`qubit.macros["dd_echo"]`): a fixed, even number of pi pulses (default 2, a double echo) spread evenly over any idle window, the fallback when pulsed or continuous DD does not beat the echo. `qubit.macros["dd"]` can be a reference to the variant in use (`dd_echo`, `dd_pulsed` or `dd_cw`), like a CZ pointing at one implementation.
 
+### Fixed
+
+- Superconducting - the DD macros (`DDMacro`, `DDCwMacro`, `EchoMacro`) took twice their window when the qubit drive shares a core with another of the qubit's channels (e.g. the resonator): they waited on those channels before driving. They now align them to the end of the drive, so the window lasts exactly `duration`, like `delay`.
+
 ### Changed
 
 - Superconducting - `DDMacro` is documented as `qubit.macros["dd_pulsed"]`; `macros["dd"]` is the reference to the selected idle protection.
