@@ -542,13 +542,15 @@ class BaseQuamQD(QuamRoot):
             module = importlib.import_module(config["driver_module"])
             dac_class = getattr(module, config["driver_class"])
             close_method = config.get("close_method")
+            # Reuse an already registered DAC driver.
             if dac_name in dac_instances:
-                old_info = dac_instances[dac_name]
-                self._close_dac_driver(
-                    old_info.get("driver"),
-                    old_info.get("close_method"),
-                    dac_name=dac_name,
-                )
+                continue
+                # old_info = dac_instances[dac_name]
+                # self._close_dac_driver(
+                #     old_info.get("driver"),
+                #     old_info.get("close_method"),
+                #     dac_name=dac_name,
+                # )
             driver = dac_class(dac_name, **config["connection"])
             dac_instances[dac_name] = {
                 "driver": driver,
@@ -582,19 +584,42 @@ class BaseQuamQD(QuamRoot):
         self._initialize_virtual_dc_sets()
 
     def disconnect_from_external_source(self) -> None:
-        """Close ethernet/USB (or equivalent) connections for all connected DAC drivers.
+        """Release all external DAC bindings.
 
-        For each entry in :attr:`dacs`, calls the method named by that entry's
-        ``close_method`` (copied from :attr:`dac_config` at connect time). Entries
-        without a ``close_method`` are skipped. Does not modify QUAM configuration
-        (``dac_config``, ``dac_spec``, ``offset_parameter``, etc.) and does not
-        remove entries from :attr:`dacs`.
+        Close drivers according to their runtime close_method.
+        Externally managed drivers remain open by default.
+
+        Preserve DAC configurations, last known external voltages,
+        and virtual DC set definitions.
         """
+        errors = []
+
+        # Remove runtime voltage parameter bindings.
+        for ch in self.dc_channels.values():
+            ch.offset_parameter = None
+
+        # Close all DAC drivers according to their lifecycle policy.
         for dac_name, info in list(self.dacs.items()):
-            driver = info.get("driver")
-            if driver is None:
-                continue
-            self._close_dac_driver(driver, info.get("close_method"), dac_name=dac_name)
+            try:
+                self._close_dac_driver(
+                    info.get("driver"),
+                    info.get("close_method"),
+                    dac_name=dac_name,
+                )
+            except Exception as exc:
+                errors.append((dac_name, exc))
+
+        # Remove runtime DAC references.
+        self.dacs.clear()
+
+        if errors:
+            details = "; ".join(
+                f"{dac_name}: {exc}"
+                for dac_name, exc in errors
+            )
+            raise RuntimeError(
+                f"Failed to close one or more DAC drivers: {details}"
+            ) from errors[0][1]
 
     def _get_virtual_gate_set(self, channel: Channel) -> VirtualGateSet:
         """Find the internal VirtualGateSet associated with a particular output channel"""
@@ -1603,16 +1628,20 @@ class BaseQuamQD(QuamRoot):
     def to_dict(self, follow_references=False, include_defaults=False):
         # Ensure that all the current_external_voltage values in VoltageGates are synchronised to the actual value, right before serialisation. This
         # ensures that the right value is saved.
-        for ch in self.physical_channels.values():
-            if hasattr(ch, "current_external_voltage") and ch.offset_parameter is not None:
+        for ch in self.dc_channels.values():
+            if callable(ch.offset_parameter):
                 ch.current_external_voltage = float(ch.offset_parameter())
 
-        d = super().to_dict(follow_references=follow_references, include_defaults=include_defaults)
+        d = super().to_dict(
+            follow_references=follow_references,
+            include_defaults=include_defaults,
+        )
 
         # We treat the voltage_sequences as a runtime helper, and not as a Quam component. That way, it does not get serialised.
         # All the relevant information about the sequence (points, macros) are stored on the QuantumDot/Qubit level and/or the VirtualGateSet level.
         d.pop("voltage_sequences", None)
         d.pop("dacs", None)
+
         return d
 
     def set_dac_config(self, config: Optional[Dict[str, Any]]) -> None:
