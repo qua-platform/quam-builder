@@ -684,40 +684,38 @@ def add_dacs(
     qdac_trigger_in: Optional[int] = None,
     trigger_pulse_length_ns: int = 100,
 ) -> None:
-    """Attach ``QdacSpec`` to gates using QDAC ports from ``machine.wiring``.
-
-    Uses :func:`_dac_mapping_from_wiring`. No-op when wiring defines no QDAC DC outputs.
-    """
+    """Attach QdacSpec to voltage gates using QDAC ports from machine.wiring."""
     by_gate = _dac_mapping_from_wiring(machine)
     if not by_gate:
         return
-    for vgs_key in machine.virtual_gate_sets.keys():
-        vgs = machine.virtual_gate_sets[vgs_key]
-        for channel_name in list(vgs.channels.keys()):
-            gate = vgs.channels[channel_name]
-            if not isinstance(gate, VoltageGate):
-                continue
-            entry = None
-            for cand in (
-                channel_name,
-                getattr(gate, "id", None),
-                getattr(gate, "name", None),
-            ):
-                if cand and cand in by_gate:
-                    entry = by_gate[cand]
-                    break
-            if entry is None:
-                continue
-            ch_nb = entry.get("ch")
-            if ch_nb is None:
-                continue
-            entry_dac = entry.get("dac_name", dac_name)
-            entry_qti = entry.get("qdac_trigger_in", qdac_trigger_in)
-            _wire_voltage_gate_qdac(
-                gate,
-                qdac_output_port=ch_nb,
-                dac_name=entry_dac,
-                with_trigger_channel=bool(entry.get("trigger", False)),
-                digital_output_key=digital_output_key,
-                qdac_trigger_in=entry_qti,
-            )
+
+    for channel_name, gate in machine.voltage_gates.items():
+        entry = None
+
+        for cand in (
+            channel_name,
+            getattr(gate, "id", None),
+            getattr(gate, "name", None),
+        ):
+            if cand and cand in by_gate:
+                entry = by_gate[cand]
+                break
+
+        if entry is None:
+            continue
+
+        ch_nb = entry.get("ch")
+        if ch_nb is None:
+            continue
+
+        entry_dac = entry.get("dac_name", dac_name)
+        entry_qti = entry.get("qdac_trigger_in", qdac_trigger_in)
+
+        _wire_voltage_gate_qdac(
+            gate,
+            qdac_output_port=ch_nb,
+            dac_name=entry_dac,
+            with_trigger_channel=bool(entry.get("trigger", False)),
+            digital_output_key=digital_output_key,
+            qdac_trigger_in=entry_qti,
+        )

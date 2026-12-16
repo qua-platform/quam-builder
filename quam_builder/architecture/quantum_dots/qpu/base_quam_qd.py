@@ -1119,6 +1119,45 @@ class BaseQuamQD(QuamRoot):
         if matrix:
             self.virtual_dc_sets[gate_set_id].layers[0].matrix = matrix
 
+    @property
+    def voltage_gates(self) -> Dict[str, VoltageGate]:
+        """Return all registered voltage gates without duplicating components."""
+        gates = {}
+
+        def add_gate(gate):
+            if not isinstance(gate, VoltageGate):
+                return
+
+            name = gate.name
+
+            if name in gates and gates[name] is not gate:
+                raise ValueError(f"Duplicate voltage gate name: {name!r}")
+
+            gates[name] = gate
+
+        for gate in self.physical_channels.values():
+            add_gate(gate)
+
+        for collection in (
+            self.global_gates,
+            self.quantum_dots,
+            self.barrier_gates,
+            self.sensor_dots,
+        ):
+            for component in collection.values():
+                add_gate(component.physical_channel)
+
+        return gates
+
+    @property
+    def dc_channels(self) -> Dict[str, VoltageGate]:
+        """Return voltage gates with an external DAC mapping."""
+        return {
+            name: gate
+            for name, gate in self.voltage_gates.items()
+            if gate.dac_spec is not None
+        }
+
     def update_cross_compensation_submatrix(
         self,
         virtual_names: List[str],
