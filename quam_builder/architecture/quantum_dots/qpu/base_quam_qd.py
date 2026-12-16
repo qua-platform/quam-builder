@@ -1083,41 +1083,214 @@ class BaseQuamQD(QuamRoot):
         gate_set_id: str,
         matrix: List[List[float]] = None,
         check_max_voltage: bool = True,
+        *,
+        virtual_channel_mapping: Optional[Dict[str, VoltageGate]] = None,
+        additional_virtual_channel_mapping: Optional[Dict[str, VoltageGate]] = None,
     ) -> None:
-        """
-        Method to create a VirtualDCSet, using the same structure as the VirtualGateSet.
+        """Create a VirtualDCSet from a VirtualGateSet or an independent DC mapping.
 
-        The default matrix will be synced with the VirtualGateSet compensation layer. If a matrix is provided, it will overwrite.
+        By default, copy the channels and virtualization layers of the
+        corresponding VirtualGateSet.
 
-        If check_max_voltage is True, set_voltages enforces each channel's dac_spec.limits
-        (max_voltage, min_voltage, max_step_size) before writing any voltage.
+        additional_virtual_channel_mapping extends the copied compensation
+        layer with additional DC channels.
+
+        virtual_channel_mapping creates an independent VirtualDCSet.
+
+        If initialization fails, the existing VirtualDCSet is preserved.
         """
-        if gate_set_id not in self.virtual_gate_sets:
+        if virtual_channel_mapping is not None and additional_virtual_channel_mapping is not None:
             raise ValueError(
-                f"Gate set with ID {gate_set_id} not in quam. Available gate sets: {list(self.virtual_gate_sets.keys())}"
+                "Provide either virtual_channel_mapping or "
+                "additional_virtual_channel_mapping, not both."
             )
-        vgs = self.virtual_gate_sets[gate_set_id]
 
-        channel_mapping = {name: ch.get_reference() for name, ch in vgs.channels.items()}
+        layers = []
 
-        allow_rectangular_matrices = vgs.allow_rectangular_matrices
+        if virtual_channel_mapping is not None:
+            # Independent VirtualDCSet
+            physical_names = [
+                gate.name for gate in virtual_channel_mapping.values()
+            ]
 
-        self.virtual_dc_sets[gate_set_id] = VirtualDCSet(
-            id=gate_set_id,
-            channels=channel_mapping,
-            allow_rectangular_matrices=allow_rectangular_matrices,
-            check_max_voltage=check_max_voltage,
-        )
+            if len(physical_names) != len(set(physical_names)):
+                raise ValueError(
+                    "Multiple virtual gates cannot map to the same physical gate "
+                    "during compensation layer initialization."
+                )
 
-        for layer in vgs.layers:
-            self.virtual_dc_sets[gate_set_id].add_to_layer(
-                layer_id=layer.id,
-                source_gates=list(layer.source_gates),
-                target_gates=list(layer.target_gates),
-                matrix=[row[:] for row in layer.matrix],
+            conflicting_names = set(virtual_channel_mapping) & set(physical_names)
+
+            if conflicting_names:
+                raise ValueError(
+                    f"Virtual and physical gate names overlap: {conflicting_names}"
+                )
+
+            channel_mapping = {
+                gate.name: gate
+                for gate in virtual_channel_mapping.values()
+            }
+
+            source_gates = list(virtual_channel_mapping)
+            target_gates = physical_names
+
+            allow_rectangular_matrices = True
+
+            layers.append({
+                "layer_id": "compensation_layer",
+                "source_gates": source_gates,
+                "target_gates": target_gates,
+                "matrix": np.eye(len(source_gates)).tolist(),
+            })
+
+        else:
+            # Backward-compatible initialization from VirtualGateSet
+            if gate_set_id not in self.virtual_gate_sets:
+                raise ValueError(
+                    f"Gate set with ID {gate_set_id!r} not in quam."
+                )
+
+            vgs = self.virtual_gate_sets[gate_set_id]
+            channel_mapping = dict(vgs.channels.items())
+            allow_rectangular_matrices = vgs.allow_rectangular_matrices
+
+            # Copy existing virtualization layers.
+            for layer in vgs.layers:
+                layers.append({
+                    "layer_id": layer.id,
+                    "source_gates": list(layer.source_gates),
+                    "target_gates": list(layer.target_gates),
+                    "matrix": [list(row) for row in layer.matrix],
+                })
+
+            # Extend the initial compensation layer with additional DC gates.
+            if additional_virtual_channel_mapping:
+                if not layers or layers[0]["layer_id"] != "compensation_layer":
+                    raise ValueError("No initial compensation layer found.")
+
+                first_layer = layers[0]
+
+                existing_names = set(channel_mapping)
+                existing_names.update(
+                    name
+                    for layer in layers
+                    for name in layer["source_gates"]
+                )
+
+                for virtual_name, gate in additional_virtual_channel_mapping.items():
+                    physical_name = gate.name
+
+                    if physical_name in existing_names:
+                        raise ValueError(
+                            f"Gate {physical_name!r} already exists."
+                        )
+
+                    if virtual_name == physical_name or virtual_name in existing_names:
+                        raise ValueError(
+                            f"Virtual gate {virtual_name!r} already exists "
+                            "or conflicts with a physical gate name."
+                        )
+
+                    channel_mapping[physical_name] = gate
+                    first_layer["source_gates"].append(virtual_name)
+                    first_layer["target_gates"].append(physical_name)
+
+                    old_matrix = np.asarray(first_layer["matrix"], dtype=float)
+                    n_rows, n_cols = old_matrix.shape
+
+                    new_matrix = np.zeros((n_rows + 1, n_cols + 1))
+                    new_matrix[:n_rows, :n_cols] = old_matrix
+                    new_matrix[-1, -1] = 1.0
+
+                    first_layer["matrix"] = new_matrix.tolist()
+
+                    existing_names.update([physical_name, virtual_name])
+
+        # Validate channel mapping.
+        if not channel_mapping:
+            raise ValueError("No channels provided for VirtualDCSet.")
+
+        dc_channels = self.dc_channels
+
+        for name, gate in channel_mapping.items():
+            if dc_channels.get(gate.name) is not gate:
+                raise ValueError(
+                    f"Gate {name!r} is not a registered DC channel."
+                )
+
+            if not callable(gate.offset_parameter):
+                raise ValueError(
+                    f"DC channel {name!r} has no bound offset parameter."
+                )
+
+        # Override the initial compensation matrix if provided.
+        if matrix is not None:
+            if not layers:
+                raise ValueError("No compensation layer found.")
+
+            layers[0]["matrix"] = np.asarray(matrix, dtype=float).tolist()
+
+        # Validate all matrices before modifying the machine.
+        for layer in layers:
+            matrix_array = np.asarray(layer["matrix"], dtype=float)
+
+            expected_shape = (
+                len(layer["source_gates"]),
+                len(layer["target_gates"]),
             )
-        if matrix:
-            self.virtual_dc_sets[gate_set_id].layers[0].matrix = matrix
+
+            if matrix_array.shape != expected_shape:
+                raise ValueError(
+                    f"Layer {layer['layer_id']!r}: expected matrix shape "
+                    f"{expected_shape}, got {matrix_array.shape}."
+                )
+
+            if not np.all(np.isfinite(matrix_array)):
+                raise ValueError(
+                    f"Layer {layer['layer_id']!r} contains non-finite values."
+                )
+
+            if matrix_array.shape[0] == matrix_array.shape[1]:
+                if np.linalg.matrix_rank(matrix_array) != matrix_array.shape[0]:
+                    raise ValueError(
+                        f"Layer {layer['layer_id']!r} is not invertible."
+                    )
+
+            elif not allow_rectangular_matrices:
+                raise ValueError(
+                    f"Layer {layer['layer_id']!r} requires rectangular matrices."
+                )
+
+        # Preserve the existing VirtualDCSet for rollback.
+        previous_vds = self.virtual_dc_sets.get(gate_set_id)
+
+        try:
+            # Register the set before assigning QuAM references.
+            self.virtual_dc_sets[gate_set_id] = VirtualDCSet(
+                id=gate_set_id,
+                channels={},
+                allow_rectangular_matrices=allow_rectangular_matrices,
+                check_max_voltage=check_max_voltage,
+            )
+
+            vds = self.virtual_dc_sets[gate_set_id]
+
+            # Reference existing VoltageGate objects.
+            for name, gate in channel_mapping.items():
+                vds.channels[name] = gate.get_reference()
+
+            # Initialize virtualization layers.
+            for layer in layers:
+                vds.add_layer(**layer)
+
+        except Exception:
+            # Restore the previous VirtualDCSet if initialization fails.
+            if previous_vds is not None:
+                self.virtual_dc_sets[gate_set_id] = previous_vds
+            else:
+                self.virtual_dc_sets.pop(gate_set_id, None)
+
+            raise
 
     @property
     def voltage_gates(self) -> Dict[str, VoltageGate]:
