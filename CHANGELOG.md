@@ -6,19 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-16
+
 > **⚠️ Compatibility:** a state holding an `EchoMacro` can't be loaded by quam-builder 0.9.0 or older.
 
 ### Added
 
-- Superconducting - `EchoMacro` (`qubit.macros["dd_echo"]`): a fixed number of pi pulses (default 2, a double echo) spread evenly over any idle window, the fallback when pulsed or continuous DD does not beat the echo. One pulse is a Hahn echo; an odd number leaves the qubit flipped (track it, e.g. in a Pauli frame). `qubit.macros["dd"]` can be a reference to the variant in use (`dd_echo`, `dd_pulsed` or `dd_cw`), like a CZ pointing at one implementation.
+- Superconducting - `EchoMacro` (`qubit.macros["dd_echo"]`): a fixed number of pi pulses (default 2, a double echo) spread evenly over any idle window, the fallback when pulsed or continuous DD does not beat the echo. One pulse is a Hahn echo; an odd number leaves the qubit flipped (track it, e.g. in a Pauli frame). `qubit.macros["dd"]` can be a reference to the variant in use (`dd_echo`, `dd_pulsed` or `dd_cw`), like a CZ pointing at one implementation (#183).
 
 ### Fixed
 
-- Superconducting - the DD macros (`DDMacro`, `DDCwMacro`, `EchoMacro`) took twice their window when the qubit drive shares a core with another of the qubit's channels (e.g. the resonator): they waited on those channels before driving. They now align them to the end of the drive, so the window lasts exactly `duration`, like `delay`.
+- Superconducting - the DD macros (`DDMacro`, `DDCwMacro`, `EchoMacro`) took twice their window when the qubit drive shares a core with another of the qubit's channels (e.g. the resonator): they waited on those channels before driving. They now align them to the end of the drive, so the window lasts exactly `duration`, like `delay` (#183).
 
 ### Changed
 
-- Superconducting - `DDMacro` is documented as `qubit.macros["dd_pulsed"]`; `macros["dd"]` is the reference to the selected idle protection.
+- Superconducting - `DDMacro` is documented as `qubit.macros["dd_pulsed"]`; `macros["dd"]` is the reference to the selected idle protection (#183).
 
 ## [0.9.0] - 2026-12-10
 
