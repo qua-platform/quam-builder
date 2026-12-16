@@ -273,3 +273,17 @@ def test_ramp_to_zero_with_duration_multiple_channels(machine):
 #         seq.apply_compensation_pulse(max_voltage=0.4)
 #     # ast = ProgramTreeBuilder().build(prog)
 #     # Expected AST: QUA assignments, step_to_voltages, then QUA logic for compensation.
+
+
+def test_shortest_compensation_play_is_not_below_minimum_pulse():
+    """The compensation play is commanded COMPENSATION_PLAY_OVERHEAD_CYCLES shorter than the
+    planned pulse, and the planned pulse is at least DEFAULT_QUA_COMPENSATION_DURATION_NS, so the
+    commanded duration must stay at or above the minimum pulse duration (16 ns)."""
+    from quam_builder.architecture.quantum_dots.voltage_sequence import voltage_sequence as vs
+
+    shortest_play_ns = (
+        vs.DEFAULT_QUA_COMPENSATION_DURATION_NS
+        - vs.COMPENSATION_PLAY_OVERHEAD_CYCLES * vs.CLOCK_CYCLE_NS
+    )
+    assert shortest_play_ns >= vs.MIN_PULSE_DURATION_NS
+    assert shortest_play_ns % vs.CLOCK_CYCLE_NS == 0

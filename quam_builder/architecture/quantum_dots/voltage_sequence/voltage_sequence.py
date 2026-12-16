@@ -61,6 +61,20 @@ COMPENSATION_SCALING_FACTOR = 1.0 / INTEGRATED_VOLTAGE_SCALING_FACTOR
 COMPENSATION_PLAY_OVERHEAD_CYCLES = 2
 MIN_COMPENSATION_DURATION_NS = 16
 DEFAULT_QUA_COMPENSATION_DURATION_NS = 48
+# The compensation play is commanded COMPENSATION_PLAY_OVERHEAD_CYCLES shorter than the planned
+# pulse. The planned duration is never below DEFAULT_QUA_COMPENSATION_DURATION_NS, so the
+# commanded play must still be at least one minimum pulse. This is checked here, once, because
+# a run-time guard in the QUA program would itself delay the play and stretch the pulse.
+if (
+    DEFAULT_QUA_COMPENSATION_DURATION_NS - COMPENSATION_PLAY_OVERHEAD_CYCLES * CLOCK_CYCLE_NS
+    < MIN_PULSE_DURATION_NS
+):
+    raise ValueError(
+        "The shortest compensation pulse "
+        f"({DEFAULT_QUA_COMPENSATION_DURATION_NS} ns) minus the play overhead "
+        f"({COMPENSATION_PLAY_OVERHEAD_CYCLES * CLOCK_CYCLE_NS} ns) is below the minimum pulse "
+        f"duration ({MIN_PULSE_DURATION_NS} ns)."
+    )
 DEFAULT_PULSE_NAME = "default_pulse"
 RAMP_QUA_DELAY_CYCLES = 9  # Approx delay for QUA ramp calculations
 VOLTAGE_BITSHIFT = 12

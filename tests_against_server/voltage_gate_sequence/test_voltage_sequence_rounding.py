@@ -165,3 +165,58 @@ def test_compensation_is_not_short_for_long_sequence(qmm, machine):
         if abs(residual_vns) > allowed_vns:
             failures.append(f"{name}: {residual_vns:+.3e} V*ns (allowed {allowed_vns:.3e})")
     assert not failures, "; ".join(failures)
+
+
+# (voltage, max_voltage, expected compensation duration in ns). The planned duration is the
+# step area over max_voltage, rounded up to the next 4 ns, and never below 48 ns.
+TIMING_CASES = [
+    (0.01234567, 0.05, 52),  # a few cycles above the minimum
+    (0.01234567, 0.5, 48),  # area/max_voltage is tiny: the 48 ns minimum applies
+    (0.03141593, 0.05, 128),
+    (0.1234567, 0.05, 496),
+]
+MIN_COMPENSATION_NS = 48
+
+
+@pytest.mark.parametrize("voltage,max_voltage,expected_ns", TIMING_CASES)
+def test_compensation_pulse_timing(qmm, machine, voltage, max_voltage, expected_ns):
+    """The compensation pulse must oppose the step and last the planned duration, in whole clock
+    cycles and never below the 48 ns minimum. A pulse 8 ns (2 cycles) too long is the
+    variable-duration play overhead the commanded duration is shortened by, so the tolerance
+    here is below that. (The 0 V gap between the step and the pulse, while the QUA program
+    computes the compensation, is not checked: only the pulse itself is.)"""
+    _zero_attenuation(machine)
+    with qua.program() as program:
+        seq = machine.gate_set.new_sequence(track_integrated_voltage=True)
+        seq.step_to_voltages(voltages={"ch1": voltage, "ch2": -voltage}, duration=HOLD_NS)
+        seq.apply_compensation_pulse(max_voltage=max_voltage)
+        seq.step_to_voltages(voltages={"ch1": 0, "ch2": 0}, duration=16)
+
+    _, samples = simulate_program(qmm, machine, program, simulation_duration=3000)
+
+    n_step = HOLD_NS * SAMPLES_PER_NS
+    failures = []
+    for name, sample in samples.con1.analog.items():
+        sample = np.asarray(sample)
+        t0 = _first_nonzero(sample)
+        step_sign = np.sign(sample[t0 + n_step // 2])
+        after = sample[t0 + n_step :]
+        comp_ns = np.count_nonzero(after) / SAMPLES_PER_NS
+        # First and last sample of the compensation pulse, relative to the step end.
+        nz = np.flatnonzero(after)
+        start_ns = nz[0] / SAMPLES_PER_NS if nz.size else float("nan")
+        print(
+            f"{name}: V={voltage} max_voltage={max_voltage}: comp {comp_ns:.0f} ns "
+            f"(expected {expected_ns}), starts {start_ns:.0f} ns after the step"
+        )
+        if comp_ns < MIN_COMPENSATION_NS:
+            failures.append(
+                f"{name}: {comp_ns:.0f} ns is below the {MIN_COMPENSATION_NS} ns minimum"
+            )
+        if abs(comp_ns - expected_ns) > 4:
+            failures.append(f"{name}: lasts {comp_ns:.0f} ns, expected {expected_ns} ns")
+        if comp_ns % 4:
+            failures.append(f"{name}: {comp_ns:.2f} ns is not a whole number of clock cycles")
+        if np.sign(after[nz[0]]) == step_sign:
+            failures.append(f"{name}: compensation does not oppose the step")
+    assert not failures, "; ".join(failures)
