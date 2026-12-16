@@ -330,7 +330,7 @@ class BaseQuamQD(QuamRoot):
 
         specs = [
             ch.dac_spec
-            for ch in self.physical_channels.values()
+            for ch in self.dc_channels.values()
             if getattr(ch, "dac_spec", None) is not None and ch.dac_spec.dac_name == dac_name
         ]
 
@@ -457,7 +457,7 @@ class BaseQuamQD(QuamRoot):
         # Step 1: Resolve and validate bindings before changing the machine.
         bindings = []
 
-        for channel in self.physical_channels.values():
+        for channel in self.dc_channels.values():
             dac_spec = getattr(channel, "dac_spec", None)
 
             if dac_spec is None or dac_spec.dac_name != dac_name:
@@ -573,7 +573,7 @@ class BaseQuamQD(QuamRoot):
                 "close_method": close_method,
             }
 
-        for ch in self.physical_channels.values():
+        for ch in self.dc_channels.values():
             dac_spec = getattr(ch, "dac_spec", None)
             if dac_spec is None:
                 continue
