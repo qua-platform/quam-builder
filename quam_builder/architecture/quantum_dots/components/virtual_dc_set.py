@@ -534,6 +534,9 @@ class VirtualDCSet(QuantumComponent):
 
         # Apply the resolved physical voltage changes.
         for name, delta_v in physical_deltas.items():
+            if delta_v == 0.0:
+                continue
+
             target_voltage = physical_voltages[name] + delta_v
             self.channels[name].offset_parameter(target_voltage)
             physical_voltages[name] = target_voltage
