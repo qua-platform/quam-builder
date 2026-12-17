@@ -5,6 +5,9 @@ from quam.components.macro import QubitMacro
 from quam.components.pulses import Pulse, ReadoutPulse
 from quam.core import quam_dataclass
 from quam.utils.qua_types import QuaVariableBool, StreamType
+from quam_builder.architecture.superconducting.components.mixins.hmm_active_reset import (
+    HMMActiveResetMixin,
+)
 from quam_builder.architecture.superconducting.components.readout_resonator import (
     ReadoutResonatorIQ,
 )
@@ -69,9 +72,14 @@ class ResetMacro(QubitMacro):
     ``readout_pulse`` explicitly, so the ``"readout_GEF"`` default of
     ``reset_qubit_active_gef`` does not apply here: set
     ``readout_pulse="readout_GEF"`` (or another GEF readout pulse) yourself.
+
+    For ``reset_type="active_hmm"``, :meth:`~BaseTransmon.reset_qubit_active_hmm` is called and
+    every reset parameter, including the step limit ``max_steps``, is read from ``readout_pulse``,
+    which must be an ``HMMActiveResetMixin`` pulse (e.g. ``DrachmaResetReadoutPulse``).
+    ``max_attempts`` is ignored for this reset type.
     """
 
-    reset_type: Literal["thermalize", "active", "active_gef"] = "active"
+    reset_type: Literal["thermalize", "active", "active_gef", "active_hmm"] = "active"
     pi_pulse: Union[Pulse, str] = "x180"
     readout_pulse: Union[ReadoutPulse, str] = "readout"
     pi_12_pulse: Optional[Union[Pulse, str]] = None
@@ -111,6 +119,15 @@ class ResetMacro(QubitMacro):
                 pi_12_pulse_name=get_pulse_name(pi_12_pulse),
                 max_attempts=self.max_attempts,
             )
+        elif self.reset_type == "active_hmm":
+            # TODO: max_attempts (macro, default 5) and the pulse's max_steps (default 10) are two
+            # separate limits. For now the HMM reset uses only the pulse's calibrated max_steps and
+            # ignores max_attempts; decide whether the macro should override it.
+            qubit.reset_qubit_active_hmm(
+                kwargs.get("save_qua_var", None),
+                pi_pulse_name=get_pulse_name(pi_pulse),
+                readout_pulse_name=get_pulse_name(readout_pulse),
+            )
 
     @property
     def inferred_duration(self) -> float:
@@ -118,6 +135,8 @@ class ResetMacro(QubitMacro):
         This property is used to get the duration of the reset macro (in seconds).
         We provide here a worst case estimate of the duration for the case where the reset is active.
         For the case where the reset is thermalize, we return the thermalization time of the qubit.
+        For active_hmm, every step is a readout, the dead time and a pi pulse, repeated the readout
+        pulse's ``max_steps`` times (``max_attempts`` is not used).
         When ``max_attempts`` is ``1`` (single-shot active reset), the estimate uses one
         measure-and-pulse cycle.
         """
@@ -129,6 +148,16 @@ class ResetMacro(QubitMacro):
             )  # convert to seconds
         elif self.reset_type == "thermalize":
             return self.qubit.thermalization_time * 1e-9  # convert to seconds
+        elif self.reset_type == "active_hmm":
+            pi_pulse_duration = get_pulse(self.pi_pulse, self.qubit).length
+            readout_pulse = get_pulse(self.readout_pulse, self.qubit)
+            if not isinstance(readout_pulse, HMMActiveResetMixin):
+                raise TypeError(
+                    f"active_hmm reset needs an HMMActiveResetMixin readout pulse, got "
+                    f"{type(readout_pulse).__name__}."
+                )
+            step_duration = pi_pulse_duration + readout_pulse.length + readout_pulse.dead_time
+            return step_duration * readout_pulse.max_steps * 1e-9  # convert to seconds
         else:  # active_gef
             raise ValueError(f"Reset type {self.reset_type} is not supported")
 
