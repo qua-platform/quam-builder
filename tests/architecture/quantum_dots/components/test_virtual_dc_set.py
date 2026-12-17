@@ -5,6 +5,8 @@ from quam_builder.architecture.quantum_dots.components import (
     VoltageGate,
 )
 from quam_builder.architecture.quantum_dots.components.dac_spec import DacSpec
+from unittest.mock import Mock
+from qcodes.parameters import ManualParameter
 
 
 class FakeOffsetParameter:
@@ -29,6 +31,31 @@ def make_dc_set():
 
     return VirtualDCSet(id="test_vdc", channels=channels)
 
+def make_cached_dc_set():
+    """Create a DC set with in-memory QCoDeS parameters."""
+    vds = make_dc_set()
+
+    for i, (name, gate) in enumerate(vds.channels.items()):
+        parameter = ManualParameter(
+            name=name,
+            initial_value=0.0,
+        )
+
+        mock_parameter = Mock(wraps=parameter)
+        mock_parameter.cache = parameter.cache
+        mock_parameter.get = Mock(wraps=parameter.get)
+
+        gate.offset_parameter = mock_parameter
+        gate.dac_spec = DacSpec(output_port=i + 1)
+
+    vds.sync_from_parameter_cache()
+
+    # Exclude initialization calls from test assertions.
+    for channel in vds.channels.values():
+        channel.offset_parameter.reset_mock()
+        channel.offset_parameter.get.reset_mock()
+
+    return vds
 
 def to_quam_matrix(apply_matrix):
     return np.linalg.inv(np.asarray(apply_matrix, dtype=float).T).tolist()
@@ -488,3 +515,109 @@ def test_increment_rejects_non_finite_voltage(invalid_voltage):
         )
 
     assert vds.channels["P1"].offset_parameter() == 0.0
+
+
+def test_sync_from_parameter_cache():
+    vds = make_cached_dc_set()
+
+    vds.add_layer(
+        layer_id="compensation",
+        source_gates=["vP1", "vP2"],
+        target_gates=["P1", "P2"],
+        matrix=[[1.0, 0.0], [0.2, 1.0]],
+    )
+
+    vds.channels["P1"].offset_parameter.cache.set(0.01)
+    vds.channels["P2"].offset_parameter.cache.set(-0.002)
+
+    for channel in vds.channels.values():
+        channel.offset_parameter.reset_mock()
+
+    voltages = vds.sync_from_parameter_cache()
+
+    expected = {
+        "P1": 0.01,
+        "P2": -0.002,
+        "B12": 0.0,
+        "vP1": 0.01,
+        "vP2": 0.0,
+    }
+
+    for name, value in expected.items():
+        np.testing.assert_allclose(
+            voltages[name], value, atol=1e-12, rtol=0
+        )
+        np.testing.assert_allclose(
+            vds.get_voltage(name), value, atol=1e-12, rtol=0
+        )
+
+    for channel in vds.channels.values():
+        channel.offset_parameter.assert_not_called()
+        channel.offset_parameter.get.assert_not_called()
+
+def test_sync_from_parameter_cache_rejects_invalid_cache():
+    vds = make_cached_dc_set()
+
+    parameter = vds.channels["P2"].offset_parameter
+    parameter.cache.invalidate()
+
+    with pytest.raises(RuntimeError, match="No valid cached voltage"):
+        vds.sync_from_parameter_cache()
+
+    for channel in vds.channels.values():
+        channel.offset_parameter.assert_not_called()
+        channel.offset_parameter.get.assert_not_called()
+
+def test_increment_voltages_skips_zero_delta_writes():
+    vds = make_cached_dc_set()
+
+    vds.increment_voltages(
+        {"P1": 0.001},
+        requery=False,
+        resync=False,
+    )
+
+    vds.channels["P1"].offset_parameter.assert_called_once_with(0.001)
+    vds.channels["P2"].offset_parameter.assert_not_called()
+    vds.channels["B12"].offset_parameter.assert_not_called()
+
+    assert np.isclose(vds.get_voltage("P1"), 0.001)
+    assert np.isclose(vds.get_voltage("P2"), 0.0)
+    assert np.isclose(vds.get_voltage("B12"), 0.0)
+
+def test_partial_write_failure_invalidates_caches():
+    vds = make_cached_dc_set()
+
+    expected_error = TimeoutError("Simulated communication failure")
+
+    vds.channels["P2"].offset_parameter.side_effect = expected_error
+
+    with pytest.raises(TimeoutError) as exc_info:
+        vds.increment_voltages(
+            {
+                "P1": 0.001,
+                "P2": 0.002,
+                "B12": 0.003,
+            },
+            requery=False,
+            resync=False,
+        )
+
+    assert exc_info.value is expected_error
+
+    vds.channels["P1"].offset_parameter.assert_called_once_with(0.001)
+    vds.channels["P2"].offset_parameter.assert_called_once_with(0.002)
+    vds.channels["B12"].offset_parameter.assert_not_called()
+
+    assert not vds._current_physical_voltages
+    assert not vds._current_levels
+
+    for channel in vds.channels.values():
+        assert not channel.offset_parameter.cache.valid
+        channel.offset_parameter.get.assert_not_called()
+
+    with pytest.raises(RuntimeError, match="No valid cached voltage"):
+        vds.sync_from_parameter_cache()
+
+    for channel in vds.channels.values():
+        channel.offset_parameter.get.assert_not_called()
