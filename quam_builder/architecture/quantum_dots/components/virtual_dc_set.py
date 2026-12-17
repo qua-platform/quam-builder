@@ -633,3 +633,43 @@ class VirtualDCSet(QuantumComponent):
             )
         point = self.macros[name]
         self.set_voltages(point.voltages)
+
+    def sync_from_parameter_cache(
+        self,
+        *,
+        query_if_invalid: bool = False,
+    ) -> Dict[str, float]:
+        """Synchronize physical and virtual voltages from QCoDeS parameter caches.
+
+        Hardware queries are avoided unless query_if_invalid is enabled.
+        """
+
+        physical_voltages = {}
+
+        for name, channel in self.channels.items():
+
+            param = channel.offset_parameter
+
+            if param is None:
+                raise RuntimeError(f"No offset_parameter bound for {name!r}.")
+
+            cache = param.cache
+            value = cache.get(get_if_invalid=False) if cache.valid else None
+
+            if value is None:
+                if not query_if_invalid:
+                    raise RuntimeError(f"No valid cached voltage for {name!r}.")
+
+                value = param.get()
+
+            value = float(value)
+
+            if not np.isfinite(value):
+                raise ValueError(f"Non-finite DC voltage for {name!r}.")
+
+            physical_voltages[name] = value
+
+        all_voltages = self._populate_virtual_gate_voltages(physical_voltages)
+        self._current_physical_voltages = physical_voltages.copy()
+
+        return all_voltages.copy()
