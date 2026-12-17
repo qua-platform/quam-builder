@@ -532,14 +532,26 @@ class VirtualDCSet(QuantumComponent):
             physical_deltas=physical_deltas,
         )
 
-        # Apply the resolved physical voltage changes.
-        for name, delta_v in physical_deltas.items():
-            if delta_v == 0.0:
-                continue
+        try:
+            for name, delta_v in physical_deltas.items():
+                if delta_v == 0.0:
+                    continue
 
-            target_voltage = physical_voltages[name] + delta_v
-            self.channels[name].offset_parameter(target_voltage)
-            physical_voltages[name] = target_voltage
+                target_voltage = physical_voltages[name] + delta_v
+                self.channels[name].offset_parameter(target_voltage)
+                physical_voltages[name] = target_voltage
+
+        # VISA communication error
+        except Exception:
+            self._current_physical_voltages.clear()
+            self._current_levels.clear()
+
+            for channel in self.channels.values():
+                param = channel.offset_parameter
+                if param is not None:
+                    param.cache.invalidate()
+
+            raise
 
         # Update the physical and virtual voltage caches.
         if resync:
