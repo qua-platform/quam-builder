@@ -25,7 +25,7 @@ class TWPA(QuamComponent):
     pump : XYDriveIQ or XYDriveMW
         Pump channel, sticky element, used for continuous pump output.
     pump_ : XYDriveIQ or XYDriveMW
-        Pump channel, non-sticky element, used for TWPA calibration.
+        Pump channel, non-sticky element, used for pulsed pump output. 
     isolation : XYDriveIQ or XYDriveMW, optional
         Isolation channel, sticky element. Present only if the TWPA has isolation.
     isolation_ : XYDriveIQ or XYDriveMW, optional
