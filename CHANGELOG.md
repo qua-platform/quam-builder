@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+> **⚠️ Compatibility:** a state saved with this version contains the HMM fields (`dead_time`, `L_min`, `L_max`, `L_clip`, `use_L_clip`, `L_init`, `L_flip`, `L_stop`) on every `ResetMacro` and `mu_g`, `mu_e`, `sigma` on every `DrachmaReadoutPulse`, and can't be loaded by quam-builder 0.10.0 or older. Upgrade every user of a shared state together.
+
+### Added
+
+- Superconducting - HMM active reset (`reset_type="active_hmm"` on `ResetMacro`, `BaseTransmon.reset_qubit_active_hmm`): a real-time clamped log-likelihood-ratio filter on the readout I quadrature that plays x180 when the belief in e is strong enough and stops once g is confirmed. The filter thresholds (`L_*`), `dead_time` and the step limit `max_attempts` are fields of `ResetMacro`; the blob statistics `mu_g`, `mu_e`, `sigma` are read from the readout pulse, for now only `DrachmaReadoutPulse` (#180).
+
 ## [0.10.0] - 2026-12-16
 
 > **⚠️ Compatibility:** a state holding an `EchoMacro` can't be loaded by quam-builder 0.9.0 or older.

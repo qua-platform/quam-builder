@@ -1,18 +1,51 @@
+import inspect
+
 import pytest
 from qm.qua import program
 from quam.components.channels import IQChannel
 from quam.components.pulses import SquarePulse, SquareReadoutPulse
 
-from quam_builder.architecture.superconducting.components.pulses import (
-    DrachmaResetReadoutPulse,
-    SquareResetReadoutPulse,
+from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    hmm_reset_constants,
 )
 from quam_builder.architecture.superconducting.components.readout_resonator import (
     ReadoutResonatorIQ,
 )
+from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import ResetMacro
 from quam_builder.architecture.superconducting.qubit.fixed_frequency_transmon import (
     FixedFrequencyTransmon,
 )
+from quam_builder.common.pulses import DrachmaReadoutPulse
+
+# The L parameters, dead_time and max_attempts, with the defaults of ResetMacro.
+_FILTER = dict(
+    L_min=-4.0,
+    L_max=7.5,
+    L_clip=None,
+    use_L_clip=False,
+    L_init=0.0,
+    L_flip=-2.0,
+    L_stop=4.5,
+    max_attempts=10,
+    dead_time=400,
+)
+_BLOBS = dict(mu_g=-0.002, mu_e=0.002, sigma=0.001)
+_SCALE = 0.004 / 0.001**2  # |mu_g - mu_e| / sigma**2
+
+
+def _drachma(**kwargs) -> DrachmaReadoutPulse:
+    params = dict(
+        length=2000,
+        amplitude=0.1,
+        kappa_ground_hz=5e6,
+        kappa_excited_hz=5e6,
+        detuning_ground_hz=1e6,
+        detuning_excited_hz=-1e6,
+        threshold=0.0,
+        **_BLOBS,
+    )
+    params.update(kwargs)
+    return DrachmaReadoutPulse(**params)
 
 
 def _transmon(readout_pulse) -> FixedFrequencyTransmon:
@@ -35,33 +68,44 @@ def _transmon(readout_pulse) -> FixedFrequencyTransmon:
     return transmon
 
 
-def _hmm_pulse(**kwargs) -> SquareResetReadoutPulse:
-    params = dict(length=2000, amplitude=0.01, threshold=0.0, mu_g=-0.002, mu_e=0.002, sigma=0.001)
+def _constants(**kwargs) -> dict:
+    params = {**_BLOBS, **_FILTER}
     params.update(kwargs)
-    return SquareResetReadoutPulse(**params)
+    return hmm_reset_constants(**params)
 
 
-def test_defaults():
-    pulse = SquareResetReadoutPulse(length=2000, amplitude=0.01)
-    assert (pulse.L_min, pulse.L_max, pulse.L_flip, pulse.L_stop) == (-4.0, 7.5, -2.0, 4.5)
-    assert pulse.L_clip is None and pulse.mu_g is None and pulse.use_L_clip is False
-    assert pulse.max_steps == 10
+def test_drachma_blob_defaults_and_serialisation():
+    assert (
+        DrachmaReadoutPulse(
+            length=2000,
+            amplitude=0.1,
+            kappa_ground_hz=5e6,
+            kappa_excited_hz=5e6,
+            detuning_ground_hz=1e6,
+            detuning_excited_hz=-1e6,
+        ).mu_g
+        is None
+    )
+    d = _transmon(_drachma()).resonator.operations["readout"].to_dict()
+    assert (d["mu_g"], d["mu_e"], d["sigma"]) == (-0.002, 0.002, 0.001)
 
 
-def test_drachma_reset_pulse_is_drachma():
-    from quam_builder.common.pulses import DrachmaReadoutPulse
-
-    assert issubclass(DrachmaResetReadoutPulse, DrachmaReadoutPulse)
+def test_macro_and_qubit_method_defaults_match():
+    """The macro fields and reset_qubit_active_hmm share their defaults (max_attempts aside)."""
+    signature = inspect.signature(FixedFrequencyTransmon.reset_qubit_active_hmm).parameters
+    macro = ResetMacro(reset_type="active_hmm")
+    for name in _FILTER:
+        if name != "max_attempts":
+            assert getattr(macro, name) == signature[name].default, name
 
 
 def test_constants_mu_e_above_mu_g():
     """mu_e > mu_g: the update is I_mid - I and the bounds are divided by |slope|."""
-    c = _hmm_pulse().hmm_reset_constants()
-    scale = 0.004 / 0.001**2
+    c = _constants()
     assert c["g_above_e"] is False
     assert c["I_mid"] == pytest.approx(0.0)
-    assert c["L_max"] == pytest.approx(7.5 / scale)
-    assert c["L_flip"] == pytest.approx(-2.0 / scale)
+    assert c["L_max"] == pytest.approx(7.5 / _SCALE)
+    assert c["L_flip"] == pytest.approx(-2.0 / _SCALE)
     assert c["dI_clip"] is None
 
 
@@ -72,87 +116,100 @@ def test_constants_mu_e_above_mu_g():
         dict(sigma=0.0),
         dict(L_flip=5.0),
         dict(dead_time=10),
+        dict(max_attempts=0),
         dict(use_L_clip=True),
         dict(use_L_clip=True, L_clip=-1.0),
     ],
 )
 def test_constants_reject_invalid(kwargs):
     with pytest.raises(ValueError):
-        _hmm_pulse(**kwargs).hmm_reset_constants()
+        _constants(**kwargs)
 
 
 def test_constants_reject_volts_scale():
     """Values far outside the raw-unit scale do not fit in a QUA fixed."""
     with pytest.raises(ValueError, match="fixed"):
-        _hmm_pulse(mu_g=0.0, mu_e=1e-3, sigma=1e-1).hmm_reset_constants()
+        _constants(mu_g=0.0, mu_e=1e-3, sigma=1e-1)
+
+
+def test_L_clip_used_only_with_flag():
+    """L_clip is stored but ignored (single clamp) until use_L_clip is True."""
+    assert _constants(L_clip=3.0)["dI_clip"] is None
+    assert _constants(L_clip=3.0, use_L_clip=True)["dI_clip"] == pytest.approx(3.0 / _SCALE)
 
 
 def test_reset_dispatches_active_hmm():
-    transmon = _transmon(_hmm_pulse(L_clip=3.0, use_L_clip=True))
+    transmon = _transmon(_drachma())
     with program():
-        transmon.reset("active_hmm", max_steps=5)
+        transmon.reset("active_hmm", max_attempts=5, L_clip=3.0, use_L_clip=True)
 
 
-def test_reset_active_hmm_rejects_plain_readout_pulse():
+def test_reset_active_hmm_rejects_pulse_without_blobs():
     transmon = _transmon(SquareReadoutPulse(length=2000, amplitude=0.01, threshold=0.0))
-    with pytest.raises(TypeError, match="HMMActiveResetMixin"):
+    with pytest.raises(ValueError, match="mu_g, mu_e and sigma"):
         with program():
             transmon.reset_qubit_active_hmm()
 
 
-def test_serialisation_roundtrip():
-    pulse = _hmm_pulse(L_clip=3.0, max_steps=30)
-    transmon = _transmon(pulse)
-    d = transmon.resonator.operations["readout"].to_dict()
-    assert d["L_clip"] == 3.0 and d["max_steps"] == 30 and d["mu_e"] == 0.002
-
-
-def test_reset_macro_active_hmm_forwards_pulse_names(monkeypatch):
-    """active_hmm calls reset_qubit_active_hmm with the pulse names and no step override."""
-    from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
-        ResetMacro,
-    )
-
-    transmon = _transmon(_hmm_pulse())
+def test_reset_macro_active_hmm_forwards_parameters(monkeypatch):
+    """active_hmm forwards the pulse names, max_attempts and every HMM field of the macro."""
+    transmon = _transmon(_drachma())
     received = {}
     monkeypatch.setattr(
         FixedFrequencyTransmon,
         "reset_qubit_active_hmm",
         lambda self, *args, **kwargs: received.update(kwargs),
     )
-    reset = ResetMacro(reset_type="active_hmm", pi_pulse="x180", readout_pulse="readout")
+    reset = ResetMacro(
+        reset_type="active_hmm",
+        pi_pulse="x180",
+        readout_pulse="readout",
+        max_attempts=7,
+        dead_time=200,
+        L_clip=3.0,
+        use_L_clip=True,
+        L_stop=5.0,
+    )
     transmon.macros["reset_hmm"] = reset
     reset.apply()
-    assert received == {"pi_pulse_name": "x180", "readout_pulse_name": "readout"}
+    assert received == {
+        "pi_pulse_name": "x180",
+        "readout_pulse_name": "readout",
+        **_FILTER,
+        "max_attempts": 7,
+        "dead_time": 200,
+        "L_clip": 3.0,
+        "use_L_clip": True,
+        "L_stop": 5.0,
+    }
+
+
+def test_reset_macro_active_hmm_compiles():
+    transmon = _transmon(_drachma())
+    reset = ResetMacro(reset_type="active_hmm", pi_pulse="x180", readout_pulse="readout")
+    transmon.macros["reset_hmm"] = reset
+    with program():
+        reset.apply()
 
 
 def test_reset_macro_active_hmm_inferred_duration():
-    """Worst case: (x180 + readout + dead_time) * max_steps of the readout pulse."""
-    from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
-        ResetMacro,
+    """Worst case: (x180 + readout + dead_time) * max_attempts of the macro."""
+    transmon = _transmon(_drachma())
+    reset = ResetMacro(
+        reset_type="active_hmm",
+        pi_pulse="x180",
+        readout_pulse="readout",
+        max_attempts=10,
+        dead_time=400,
     )
-
-    transmon = _transmon(_hmm_pulse(max_steps=10, dead_time=400))
-    reset = ResetMacro(reset_type="active_hmm", pi_pulse="x180", readout_pulse="readout")
     transmon.macros["reset_hmm"] = reset
     assert reset.inferred_duration == pytest.approx((40 + 2000 + 400) * 10 * 1e-9)
 
 
-def test_reset_macro_active_hmm_duration_rejects_plain_pulse():
-    from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
-        ResetMacro,
+def test_reset_macro_hmm_fields_serialise():
+    transmon = _transmon(_drachma())
+    transmon.macros["reset_hmm"] = ResetMacro(
+        reset_type="active_hmm", L_clip=3.0, use_L_clip=True, max_attempts=30
     )
-
-    transmon = _transmon(SquareReadoutPulse(length=2000, amplitude=0.01, threshold=0.0))
-    reset = ResetMacro(reset_type="active_hmm", pi_pulse="x180", readout_pulse="readout")
-    transmon.macros["reset_hmm"] = reset
-    with pytest.raises(TypeError, match="HMMActiveResetMixin"):
-        _ = reset.inferred_duration
-
-
-def test_L_clip_used_only_with_flag():
-    """L_clip is stored but ignored (single clamp) until use_L_clip is True."""
-    scale = 0.004 / 0.001**2
-    assert _hmm_pulse(L_clip=3.0).hmm_reset_constants()["dI_clip"] is None
-    c = _hmm_pulse(L_clip=3.0, use_L_clip=True).hmm_reset_constants()
-    assert c["dI_clip"] == pytest.approx(3.0 / scale)
+    d = transmon.macros["reset_hmm"].to_dict()
+    assert d["L_clip"] == 3.0 and d["use_L_clip"] is True and d["max_attempts"] == 30

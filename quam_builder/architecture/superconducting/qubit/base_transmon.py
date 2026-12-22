@@ -21,8 +21,8 @@ from qm.qua import (
 from qm.qua.type_hints import QuaVariable
 from quam.components.quantum_components import Qubit
 from quam.core import quam_dataclass
-from quam_builder.architecture.superconducting.components.mixins.hmm_active_reset import (
-    HMMActiveResetMixin,
+from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    hmm_reset_constants,
     update_hmm_belief,
 )
 from quam_builder.architecture.superconducting.components.readout_resonator import (
@@ -362,41 +362,67 @@ class BaseTransmon(Qubit):
         save_qua_var: Optional[StreamType] = None,
         pi_pulse_name: str = "x180",
         readout_pulse_name: str = "readout",
-        max_steps: Optional[int] = None,
+        max_attempts: int = 10,
+        dead_time: int = 400,
+        L_min: float = -4.0,
+        L_max: float = 7.5,
+        L_clip: Optional[float] = None,
+        use_L_clip: bool = False,
+        L_init: float = 0.0,
+        L_flip: float = -2.0,
+        L_stop: float = 4.5,
     ):
         """
         Reset the qubit to the ground state ('g') with a real-time HMM belief filter.
 
         The belief L = ln P(g)/P(e) starts at ``L_init``. Until L reaches ``L_stop`` or
-        ``max_steps`` measurements have been made, the qubit is measured, the resonator waits
+        ``max_attempts`` measurements have been made, the qubit is measured, the resonator waits
         ``dead_time``, L is updated with the clamped Gaussian log-likelihood ratio of I, and if
-        L < ``L_flip`` an x180 is played and L is negated. All parameters are read from the readout
-        pulse, which must be an :class:`HMMActiveResetMixin` pulse (e.g. ``SquareResetReadoutPulse``
-        or ``DrachmaResetReadoutPulse``).
+        L < ``L_flip`` an x180 is played and L is negated.
+
+        The blob statistics ``mu_g``, ``mu_e`` and ``sigma`` are read from the readout pulse (for
+        now only :class:`DrachmaReadoutPulse` has them). The other parameters are arguments here
+        and fields of ``ResetMacro`` (``reset_type="active_hmm"``), which forwards them.
 
         Args:
             save_qua_var (Optional[StreamType]): Stream to save the number of measurements to.
             pi_pulse_name (str): The name of the pi pulse to use for the reset. Default is "x180".
-            readout_pulse_name (str): The name of the readout pulse, which carries the HMM
-                parameters. Default is "readout".
-            max_steps (int, optional): Overrides the pulse's ``max_steps`` when given.
+            readout_pulse_name (str): The name of the readout pulse, which carries ``mu_g``,
+                ``mu_e`` and ``sigma``. Default is "readout".
+            max_attempts (int): Maximum number of measurements of one reset. Default is 10.
+            dead_time (int): Wait after every measurement [ns], a multiple of 4. It must match the
+                spacing the HMM parameters were calibrated at. Default is 400.
+            L_min (float): Lower clamp of L, the strongest belief in e [nats]. Default is -4.
+            L_max (float): Upper clamp of L, the strongest belief in g [nats]. Default is 7.5.
+            L_clip (float, optional): Clip of |llr| of a single measurement [nats], applied only
+                when ``use_L_clip`` is True. Default is None.
+            use_L_clip (bool): Apply ``L_clip`` (double clamp). Default is False.
+            L_init (float): L at the start of the reset [nats]. Default is 0.
+            L_flip (float): Play x180 and negate L when L drops below this value [nats].
+                Default is -2.
+            L_stop (float): The reset ends once L reaches this value [nats]. Default is 4.5.
 
         Raises:
-            TypeError: If the readout pulse is not an HMMActiveResetMixin pulse.
-            ValueError: If the HMM parameters are missing or invalid (see
-                :meth:`HMMActiveResetMixin.hmm_reset_constants`).
+            ValueError: If the readout pulse has no ``mu_g``, ``mu_e`` and ``sigma``, or the
+                parameters are invalid (see :func:`hmm_reset_constants`).
         """
         pulse = self.resonator.operations[readout_pulse_name]
-        if not isinstance(pulse, HMMActiveResetMixin):
-            raise TypeError(
-                f"{self.name}.resonator.operations[{readout_pulse_name!r}] is "
-                f"{type(pulse).__name__}, not an HMMActiveResetMixin pulse."
-            )
-        constants = pulse.hmm_reset_constants()
-        # pulse.max_steps is validated in hmm_reset_constants; only the override is checked here.
-        n_max = pulse.max_steps if max_steps is None else max_steps
-        if not isinstance(n_max, int) or isinstance(n_max, bool) or n_max < 1:
-            raise ValueError("max_steps must be a strictly positive integer")
+        label = f"{self.name}.resonator.operations[{readout_pulse_name!r}] ({type(pulse).__name__})"
+        constants = hmm_reset_constants(
+            mu_g=getattr(pulse, "mu_g", None),
+            mu_e=getattr(pulse, "mu_e", None),
+            sigma=getattr(pulse, "sigma", None),
+            L_min=L_min,
+            L_max=L_max,
+            L_clip=L_clip,
+            use_L_clip=use_L_clip,
+            L_init=L_init,
+            L_flip=L_flip,
+            L_stop=L_stop,
+            max_attempts=max_attempts,
+            dead_time=dead_time,
+            label=label,
+        )
 
         # TODO (tests): the generated QUA is only checked to compile. Not yet covered: the
         # g_above_e=True branch, the flip-and-negate step, the stop condition and the L_clip
@@ -412,11 +438,11 @@ class BaseTransmon(Qubit):
         assign(L, constants["L_init"])
         assign(steps, 0)
         self.align()
-        with while_((L < constants["L_stop"]) & (steps < n_max)):
+        with while_((L < constants["L_stop"]) & (steps < max_attempts)):
             self.resonator.measure(readout_pulse_name, qua_vars=(I, Q))
             # The belief update below runs on the core in parallel with this wait, so its
             # latency is hidden as long as dead_time covers it.
-            self.resonator.wait(pulse.dead_time // 4)
+            self.resonator.wait(dead_time // 4)
             update_hmm_belief(L, I, dI, constants)
             assign(flip, L < constants["L_flip"])
             self.xy.align(self.resonator.name)
