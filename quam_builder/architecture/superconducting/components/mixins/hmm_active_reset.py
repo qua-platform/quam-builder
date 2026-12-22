@@ -74,10 +74,8 @@ class HMMActiveResetMixin:
 
     def _hmm_label(self) -> str:
         """Pulse name for error messages, also when the pulse is not attached to a channel."""
-        try:
-            return self.name
-        except AttributeError:
-            return type(self).__name__
+        # getattr: the mixin has no name itself; the pulse class it is combined with does.
+        return getattr(self, "name", type(self).__name__)
 
     def hmm_reset_constants(self) -> dict:
         """Constants of the filter in QUA units (L divided by |llr_slope|), computed in Python.
@@ -136,7 +134,9 @@ class HMMActiveResetMixin:
             "L_init": self.L_init / scale,
             "L_flip": self.L_flip / scale,
             "L_stop": self.L_stop / scale,
-            "dI_clip": self.L_clip / scale if self.use_L_clip else None,
+            "dI_clip": (
+                self.L_clip / scale if self.use_L_clip and self.L_clip is not None else None
+            ),
         }
         for key, value in constants.items():
             if isinstance(value, float) and not -_FIXED_MAX <= value < _FIXED_MAX:

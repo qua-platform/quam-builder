@@ -151,12 +151,13 @@ class ResetMacro(QubitMacro):
         elif self.reset_type == "active_hmm":
             pi_pulse_duration = get_pulse(self.pi_pulse, self.qubit).length
             readout_pulse = get_pulse(self.readout_pulse, self.qubit)
+            readout_pulse_duration = readout_pulse.length  # read before narrowing to the mixin
             if not isinstance(readout_pulse, HMMActiveResetMixin):
                 raise TypeError(
                     f"active_hmm reset needs an HMMActiveResetMixin readout pulse, got "
                     f"{type(readout_pulse).__name__}."
                 )
-            step_duration = pi_pulse_duration + readout_pulse.length + readout_pulse.dead_time
+            step_duration = pi_pulse_duration + readout_pulse_duration + readout_pulse.dead_time
             return step_duration * readout_pulse.max_steps * 1e-9  # convert to seconds
         else:  # active_gef
             raise ValueError(f"Reset type {self.reset_type} is not supported")
