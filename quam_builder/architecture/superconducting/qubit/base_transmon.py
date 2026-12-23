@@ -443,10 +443,10 @@ class BaseTransmon(Qubit):
             label=label,
         )
 
-        # TODO (tests): the generated QUA is only checked to compile. Not yet covered: the
-        # g_above_e=True branch, the flip-and-negate step, the stop condition and the I
-        # clamp in the program (e.g. via generate_qua_script or a Python reference filter on
-        # synthetic I traces). Deferred while this is used on IQCC only.
+        # Tests: the generated QUA of this loop is checked line by line (sign of the update for
+        # both g_above_e branches, I clamp, L_min floor, flip and stop) in
+        # tests/test_reset_qubit_active_hmm.py. Its behaviour on hardware is validated by the
+        # qua-libs calibration and validation nodes.
 
         I = declare(fixed)
         Q = declare(fixed)
