@@ -1,5 +1,6 @@
 import inspect
 import warnings
+from typing import Optional
 
 import pytest
 from qm import generate_qua_script
@@ -177,8 +178,8 @@ def test_constants_warn_when_blobs_reach_the_overflow_guard():
         _constants(mu_g=-3.0, mu_e=3.0, sigma=2.0)
 
 
-def _hmm_reset_script(**kwargs) -> str:
-    transmon = _transmon(_drachma())
+def _hmm_reset_script(blobs: Optional[dict] = None, **kwargs) -> str:
+    transmon = _transmon(_drachma(**(blobs or {})))
     with program() as prog:
         transmon.reset_qubit_active_hmm(**kwargs)
     return generate_qua_script(prog)
@@ -191,6 +192,45 @@ def test_reset_qua_clamps_I_and_only_lower_bounds_L(use_L_clip):
     assert script.count("Util.cond(") == 4
     # No upper clamp on L: L >= L_stop ends the loop.
     assert f"{7.5 / _SCALE}" not in script
+
+
+@pytest.mark.parametrize("use_L_clip", [False, True])
+@pytest.mark.parametrize("g_above_e", [False, True])
+def test_reset_qua_loop(g_above_e, use_L_clip):
+    """The generated QUA, line by line: sign of the update, I clamp, L_min floor, flip and stop.
+
+    I_mid is nonzero, so the sign branch is visible in the dI line. The variables are numbered
+    in declaration order: v1=I, v2=Q, v3=dI, v4=L, v5=flip, v6=steps.
+    """
+    # |mu_g - mu_e| / sigma**2 = _SCALE either way; I_mid = 0.001.
+    blobs = dict(mu_g=0.003, mu_e=-0.001) if g_above_e else dict(mu_g=-0.001, mu_e=0.003)
+    c = _constants(**blobs, L_clip=3.0, use_L_clip=use_L_clip)
+    assert c["g_above_e"] is g_above_e and c["I_mid"] == pytest.approx(0.001)
+    dI_bound = 3.0 / _SCALE if use_L_clip else 8.0 - 4.5 / _SCALE - 2.0**-16
+    assert c["I_hi"] == pytest.approx(0.001 + dI_bound)
+    assert c["I_lo"] == pytest.approx(0.001 - dI_bound)
+
+    script = _hmm_reset_script(blobs, L_clip=3.0, use_L_clip=use_L_clip)
+    lines = [line.strip() for line in script.splitlines()]
+
+    I_mid, I_lo, I_hi = c["I_mid"], c["I_lo"], c["I_hi"]
+    I_clamped = f"Util.cond((v1>{I_hi}),{I_hi},Util.cond((v1<{I_lo}),{I_lo},v1))"
+    # A g-like I must raise L: +(I - I_mid) when mu_g > mu_e, -(I - I_mid) otherwise.
+    dI = f"({I_clamped}-{I_mid})" if g_above_e else f"({I_mid}-{I_clamped})"
+    L_min, L_flip, L_stop = c["L_min"], c["L_flip"], c["L_stop"]
+    expected = [
+        f"with while_(((v4<{L_stop})&(v6<10))):",  # stop at L_stop or max_attempts
+        f"wait({c['dead_time_cycles']}, 'q1.resonator')",
+        f"assign(v3, {dI})",
+        "assign(v4, (v4+v3))",
+        f"assign(v4, Util.cond((v4<{L_min}),{L_min},v4))",  # L_min floor, no upper clamp
+        f"assign(v5, (v4<{L_flip}))",
+        "play('x180', 'q1.xy', condition=v5)",
+        "assign(v4, Util.cond(v5,(0.0-v4),v4))",  # negate L after a flip
+        "assign(v6, (v6+1))",
+    ]
+    positions = [lines.index(line) for line in expected]  # ValueError names a missing line
+    assert positions == sorted(positions), "loop statements out of order"
 
 
 def test_reset_dispatches_active_hmm():
