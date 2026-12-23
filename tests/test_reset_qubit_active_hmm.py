@@ -200,8 +200,17 @@ def test_reset_dispatches_active_hmm():
 
 
 def test_reset_active_hmm_rejects_pulse_without_blobs():
+    """A pulse type without the blob fields says which pulse type has them."""
     transmon = _transmon(SquareReadoutPulse(length=2000, amplitude=0.01, threshold=0.0))
-    with pytest.raises(ValueError, match="mu_g, mu_e and sigma"):
+    with pytest.raises(ValueError, match="has no mu_g, mu_e, sigma.*only DrachmaReadoutPulse"):
+        with program():
+            transmon.reset_qubit_active_hmm()
+
+
+def test_reset_active_hmm_rejects_unset_blobs():
+    """A pulse with the blob fields but some left None says which ones to calibrate."""
+    transmon = _transmon(_drachma(mu_g=None, sigma=None))
+    with pytest.raises(ValueError, match="mu_g, sigma not set.*Calibrate"):
         with program():
             transmon.reset_qubit_active_hmm()
 

@@ -413,15 +413,24 @@ class BaseTransmon(Qubit):
             L_stop (float): The reset ends once L reaches this value [nats]. Default is 4.5.
 
         Raises:
-            ValueError: If the readout pulse has no ``mu_g``, ``mu_e`` and ``sigma``, or the
-                parameters are invalid (see :func:`hmm_reset_constants`).
+            ValueError: If the readout pulse type has no ``mu_g``, ``mu_e`` and ``sigma``, if they
+                are not set, or if the parameters are invalid (see :func:`hmm_reset_constants`).
         """
         pulse = self.resonator.operations[readout_pulse_name]
         label = f"{self.name}.resonator.operations[{readout_pulse_name!r}] ({type(pulse).__name__})"
+        # The blob statistics are read by name, not by pulse class, so any readout pulse that has
+        # them works (they are planned to move to quam's ReadoutPulse).
+        missing = [name for name in ("mu_g", "mu_e", "sigma") if not hasattr(pulse, name)]
+        if missing:
+            raise ValueError(
+                f"{label}: this pulse type has no {', '.join(missing)}. The HMM active reset needs "
+                "a readout pulse with mu_g, mu_e and sigma; for now only DrachmaReadoutPulse has "
+                "them."
+            )
         constants = hmm_reset_constants(
-            mu_g=getattr(pulse, "mu_g", None),
-            mu_e=getattr(pulse, "mu_e", None),
-            sigma=getattr(pulse, "sigma", None),
+            mu_g=getattr(pulse, "mu_g"),
+            mu_e=getattr(pulse, "mu_e"),
+            sigma=getattr(pulse, "sigma"),
             L_min=L_min,
             L_max=L_max,
             L_clip=L_clip,

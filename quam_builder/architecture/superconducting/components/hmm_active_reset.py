@@ -105,10 +105,11 @@ def hmm_reset_constants(
             max_attempts or dead_time is invalid, a value does not fit in a QUA fixed (range or
             resolution), or L_clip is too large to guard against a fixed-point wrap.
     """
-    if mu_g is None or mu_e is None or sigma is None:
+    if mu_g is None or mu_e is None or sigma is None:  # written out so mypy narrows the types
+        unset = [n for n, v in (("mu_g", mu_g), ("mu_e", mu_e), ("sigma", sigma)) if v is None]
         raise ValueError(
-            f"{label}: mu_g, mu_e and sigma must be set on the readout pulse to use the HMM "
-            "active reset."
+            f"{label}: {', '.join(unset)} not set on the readout pulse. Calibrate mu_g, mu_e and "
+            "sigma before using the HMM active reset."
         )
     if sigma <= 0 or mu_g == mu_e:
         raise ValueError(f"{label}: needs sigma > 0 and mu_g != mu_e.")
