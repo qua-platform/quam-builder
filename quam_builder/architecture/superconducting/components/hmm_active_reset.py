@@ -77,9 +77,9 @@ def hmm_reset_constants(
 
     Raises:
         ValueError: If mu_g, mu_e or sigma is unset, the blobs coincide, the bounds are not
-            ordered, L_init is out of range, |L_min| >= L_stop without use_L_clip, max_attempts
-            or dead_time is invalid, or a value does not fit in a QUA fixed (range or
-            resolution).
+            ordered as L_min < L_flip < L_stop <= L_max, L_init is out of range, |L_min| >= L_stop
+            without use_L_clip, max_attempts or dead_time is invalid, or a value does not fit in a
+            QUA fixed (range or resolution).
     """
     if mu_g is None or mu_e is None or sigma is None:
         raise ValueError(
@@ -88,9 +88,11 @@ def hmm_reset_constants(
         )
     if sigma <= 0 or mu_g == mu_e:
         raise ValueError(f"{label}: needs sigma > 0 and mu_g != mu_e.")
-    if not L_min <= L_flip < L_stop <= L_max:
+    # L_flip must be strictly above L_min: L is clamped to >= L_min and the flip test is the
+    # strict L < L_flip, so L_flip == L_min would never flip.
+    if not L_min < L_flip < L_stop <= L_max:
         raise ValueError(
-            f"{label}: needs L_min <= L_flip < L_stop <= L_max, got "
+            f"{label}: needs L_min < L_flip < L_stop <= L_max, got "
             f"{L_min}, {L_flip}, {L_stop}, {L_max}."
         )
     if not (L_min <= L_init <= L_max and L_init < L_stop):
