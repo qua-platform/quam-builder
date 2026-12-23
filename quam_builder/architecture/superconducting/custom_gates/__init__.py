@@ -8,6 +8,7 @@ from quam_builder.architecture.superconducting.custom_gates.flux_tunable_transmo
 from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
     MeasureMacro,
     ResetMacro,
+    HmmResetMacro,
     VirtualZMacro,
     DelayMacro,
     IdMacro,
@@ -25,6 +26,7 @@ __all__ = [
     "CZGate",
     "MeasureMacro",
     "ResetMacro",
+    "HmmResetMacro",
     "VirtualZMacro",
     "DelayMacro",
     "IdMacro",
