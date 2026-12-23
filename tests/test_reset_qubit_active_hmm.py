@@ -1,6 +1,8 @@
 import inspect
+import warnings
 
 import pytest
+from qm import generate_qua_script
 from qm.qua import program
 from quam.components.channels import IQChannel
 from quam.components.pulses import SquarePulse, SquareReadoutPulse
@@ -104,9 +106,8 @@ def test_constants_mu_e_above_mu_g():
     c = _constants()
     assert c["g_above_e"] is False
     assert c["I_mid"] == pytest.approx(0.0)
-    assert c["L_max"] == pytest.approx(7.5 / _SCALE)
     assert c["L_flip"] == pytest.approx(-2.0 / _SCALE)
-    assert c["dI_clip"] is None
+    assert "L_max" not in c  # validation only: L is never clamped to it in QUA
 
 
 @pytest.mark.parametrize(
@@ -145,9 +146,51 @@ def test_constants_dead_time_cycles():
 
 
 def test_L_clip_used_only_with_flag():
-    """L_clip is stored but ignored (single clamp) until use_L_clip is True."""
-    assert _constants(L_clip=3.0)["dI_clip"] is None
-    assert _constants(L_clip=3.0, use_L_clip=True)["dI_clip"] == pytest.approx(3.0 / _SCALE)
+    """Without use_L_clip the I clamp is the overflow guard; with it, L_clip in QUA units."""
+    # Overflow guard: 8 - max(|L_min|, L_stop, |I_mid|) in QUA units, minus the margin.
+    guard = _constants(L_clip=3.0)
+    assert guard["dI_bound"] == pytest.approx(8.0 - 4.5 / _SCALE, abs=1e-4)
+    clipped = _constants(L_clip=3.0, use_L_clip=True)
+    assert clipped["dI_bound"] == pytest.approx(3.0 / _SCALE)
+    for c in (guard, clipped):
+        assert c["I_lo"] == pytest.approx(c["I_mid"] - c["dI_bound"])
+        assert c["I_hi"] == pytest.approx(c["I_mid"] + c["dI_bound"])
+
+
+def test_constants_reject_L_clip_above_overflow_guard():
+    """An L_clip too large to keep L + dI inside the QUA fixed range is rejected."""
+    with pytest.raises(ValueError, match="wrap"):
+        _constants(L_clip=7.9999 * _SCALE, use_L_clip=True)
+
+
+def test_constants_no_warning_for_raw_blobs():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _constants()
+
+
+def test_constants_warn_when_blobs_reach_the_overflow_guard():
+    """Blobs within 5 sigma of the guarded I range warn that clipping may affect the reset."""
+    # scale = 6 / 2**2 = 1.5, so L_stop = 3 in QUA units and the guard is about I_mid +- 5,
+    # while mu +- 5 sigma reaches 3 + 10 = 13.
+    with pytest.warns(UserWarning, match="mu_g"):
+        _constants(mu_g=-3.0, mu_e=3.0, sigma=2.0)
+
+
+def _hmm_reset_script(**kwargs) -> str:
+    transmon = _transmon(_drachma())
+    with program() as prog:
+        transmon.reset_qubit_active_hmm(**kwargs)
+    return generate_qua_script(prog)
+
+
+@pytest.mark.parametrize("use_L_clip", [False, True])
+def test_reset_qua_clamps_I_and_only_lower_bounds_L(use_L_clip):
+    """Per step: the I clamp (2 conds), the L_min floor (1) and the flip negation (1)."""
+    script = _hmm_reset_script(L_clip=3.0, use_L_clip=use_L_clip)
+    assert script.count("Util.cond(") == 4
+    # No upper clamp on L: L >= L_stop ends the loop.
+    assert f"{7.5 / _SCALE}" not in script
 
 
 def test_reset_dispatches_active_hmm():

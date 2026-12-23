@@ -5,10 +5,15 @@ The belief L = ln P(g)/P(e) (positive favours g) is updated after every measurem
 equal-sigma Gaussian log-likelihood ratio
 
     llr(I) = (mu_g - mu_e) / sigma**2 * (I - I_mid),    I_mid = (mu_g + mu_e) / 2
-    L      = clamp(L + llr(I), L_min, L_max)
+    L      = max(L + llr(I), L_min)
 
-where llr is clipped to +-L_clip first (double clamp) when use_L_clip is True. The global clamp stands in for the
-g <-> e transitions between measurements. When L < L_flip an x180 is played and L -> -L.
+where llr is clipped to +-L_clip first (double clamp) when use_L_clip is True. The lower clamp
+stands in for the g <-> e transitions between measurements. When L < L_flip an x180 is played and
+L -> -L. The reset ends once L >= L_stop.
+
+L_max, the strongest belief in g the model can reach (from calibration), is not applied in the
+loop: it is only used to check that L_stop <= L_max. An upper clamp would change nothing, since
+any L above L_stop ends the reset at once, and after a flip -L <= |L_min| < L_stop.
 
 In QUA, L is held in units of |llr_slope| nats, so every update is only +-(I - I_mid) and needs no
 multiplication. The sign is resolved at compile time: the update is (I - I_mid) when mu_g > mu_e
@@ -19,6 +24,7 @@ Where the parameters live: the blob statistics (mu_g, mu_e, sigma) belong to the
 limit max_attempts belong to the ``ResetMacro``.
 """
 
+import warnings
 from typing import Optional, Union
 
 from qm.qua import Util, assign
@@ -29,6 +35,10 @@ _FIXED_MAX = 8.0  # QUA fixed is a 4.28 number in [-8, 8)
 _FIXED_LSB = 2.0**-28  # resolution of a QUA fixed
 # A nonzero threshold smaller than this (100 LSB) is rounded by more than 1 % in QUA.
 _FIXED_MIN = 100 * _FIXED_LSB
+# Headroom kept below the fixed range by the I clamp, for the rounding of the constants.
+_FIXED_MARGIN = 2.0**-16
+# The blobs should lie within the I clamp out to this many sigma, or the clamp distorts the llr.
+_BLOB_SIGMAS = 5
 
 
 def hmm_reset_constants(
@@ -59,7 +69,8 @@ def hmm_reset_constants(
         L_min (float): Lower clamp of L, i.e. the strongest belief in e [nats]. It must satisfy
             |L_min| < L_stop, so a flip (L -> -L) never ends the reset on its own and the result
             is always confirmed by a measurement.
-        L_max (float): Upper clamp of L, i.e. the strongest belief in g [nats].
+        L_max (float): The strongest belief in g the model can reach [nats], from calibration.
+            Used only to check L_init and L_stop against it; L is not clamped to it in the loop.
         L_clip (float, optional): Clip of |llr| of a single measurement [nats], e.g. the log-odds of
             the thermal population ln(p_eg / p_ge). Applied only when use_L_clip is True.
         use_L_clip (bool): Apply L_clip (double clamp).
@@ -73,15 +84,24 @@ def hmm_reset_constants(
         label (str): Prefix of error messages.
 
     Returns:
-        dict with keys g_above_e (bool), I_mid, L_min, L_max, L_init, L_flip, L_stop,
-        dI_clip (None unless use_L_clip), with L values divided by |llr_slope|, and
-        dead_time_cycles (int), the wait after every measurement in 4 ns clock cycles.
+        dict with keys g_above_e (bool), I_mid, L_min, L_init, L_flip, L_stop (L values divided
+        by |llr_slope|), dI_bound, I_lo and I_hi (the I clamp, see below) and dead_time_cycles
+        (int), the wait after every measurement in 4 ns clock cycles.
+
+        I is clamped to [I_lo, I_hi] = I_mid +- dI_bound before every update. With use_L_clip,
+        dI_bound is L_clip in QUA units (the double clamp). Without it, dI_bound is the largest
+        value for which no QUA fixed in the update can wrap around, a guard that leaves the
+        filter unchanged in practice.
+
+    Warns:
+        UserWarning: If a blob reaches outside I_mid +- (that largest value) within 5 sigma, so
+            the overflow guard may clip real measurements and affect the reset.
 
     Raises:
         ValueError: If mu_g, mu_e or sigma is unset, the blobs coincide, the bounds are not
             ordered as L_min < L_flip < L_stop <= L_max, L_init is out of range, |L_min| >= L_stop,
-            max_attempts or dead_time is invalid, or a value does not fit in a QUA fixed (range
-            or resolution).
+            max_attempts or dead_time is invalid, a value does not fit in a QUA fixed (range or
+            resolution), or L_clip is too large to guard against a fixed-point wrap.
     """
     if mu_g is None or mu_e is None or sigma is None:
         raise ValueError(
@@ -105,7 +125,7 @@ def hmm_reset_constants(
         # A flip maps L -> -L <= |L_min|; keeping that below L_stop forces at least one more
         # measurement after every flip, so the reset never ends on an unconfirmed x180. This
         # holds with use_L_clip too: L_clip bounds one update, not how far L can sink over
-        # several. Since L_stop <= L_max, it also keeps the negated L within L_max.
+        # several.
         raise ValueError(f"{label}: needs |L_min| < L_stop, got L_min={L_min}, L_stop={L_stop}.")
     if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
         raise ValueError(f"{label}: max_attempts must be a strictly positive integer.")
@@ -131,12 +151,12 @@ def hmm_reset_constants(
         "g_above_e": mu_g > mu_e,
         "I_mid": (mu_g + mu_e) / 2,
         "L_min": L_min / scale,
-        "L_max": L_max / scale,
         "L_init": L_init / scale,
         "L_flip": L_flip / scale,
         "L_stop": L_stop / scale,
-        "dI_clip": L_clip / scale if use_L_clip and L_clip is not None else None,
     }
+    if use_L_clip and L_clip is not None:
+        constants["dI_bound"] = L_clip / scale
     for key, value in constants.items():
         if isinstance(value, float) and not -_FIXED_MAX <= value < _FIXED_MAX:
             raise ValueError(
@@ -150,33 +170,60 @@ def hmm_reset_constants(
                 f"{label}: {key}={value:.4g} in QUA units is below {_FIXED_MIN:.2g} and would "
                 "be rounded by more than 1 % in a QUA fixed. Check mu_g, mu_e and sigma."
             )
+
+    # Overflow guard. QUA fixed wraps around outside [-8, 8) instead of saturating, and a wrap of
+    # L would flip its sign and play a spurious x180. Before every update L is in
+    # [L_min, L_stop): it starts at L_init < L_stop, the loop ends once L >= L_stop, and a flip
+    # gives -L <= |L_min| < L_stop. So with |dI| <= dI_safe, L + dI stays inside the fixed range,
+    # and so do the clamp bounds I_mid +- dI_safe.
+    I_mid = constants["I_mid"]
+    dI_safe = (
+        _FIXED_MAX - max(abs(constants["L_min"]), constants["L_stop"], abs(I_mid)) - _FIXED_MARGIN
+    )
+    if dI_safe <= 0:
+        raise ValueError(
+            f"{label}: L_min, L_stop or I_mid in QUA units is too close to the QUA fixed range "
+            "[-8, 8) to update L safely. Check mu_g, mu_e and sigma."
+        )
+    if "dI_bound" in constants:
+        if constants["dI_bound"] > dI_safe:
+            raise ValueError(
+                f"{label}: L_clip={L_clip} is {constants['dI_bound']:.4g} in QUA units, above "
+                f"{dI_safe:.4g}, so the update could wrap around in a QUA fixed. Lower L_clip."
+            )
+    else:
+        constants["dI_bound"] = dI_safe
+    constants["I_lo"] = I_mid - constants["dI_bound"]
+    constants["I_hi"] = I_mid + constants["dI_bound"]
+    for name, mu in (("mu_g", mu_g), ("mu_e", mu_e)):
+        if abs(mu - I_mid) + _BLOB_SIGMAS * sigma > dI_safe:
+            warnings.warn(
+                f"{label}: {name} +- {_BLOB_SIGMAS} sigma reaches outside "
+                f"[{I_mid - dI_safe:.4g}, {I_mid + dI_safe:.4g}], the I range the HMM reset keeps "
+                "to avoid a QUA fixed overflow. Measurements outside it are clipped, which may "
+                "affect the reset. Check that mu_g, mu_e and sigma are in raw demodulation units.",
+                stacklevel=3,
+            )
+
     constants["dead_time_cycles"] = dead_time // 4
     return constants
 
 
-def _clamp(var, lo: float, hi: float):
-    """var = clamp(var, lo, hi), branch-free."""
-    assign(var, Util.cond(var > hi, hi, Util.cond(var < lo, lo, var)))
-
-
 def update_hmm_belief(L, I, dI, constants: dict):
-    """L = clamp(L + clip(dI), L_min, L_max), with dI = +-(I - I_mid) so a g-like I raises L.
+    """L = max(L + dI, L_min), with dI = +-(clamp(I, I_lo, I_hi) - I_mid) so a g-like I raises L.
+
+    The I clamp is the L_clip double clamp with use_L_clip, and otherwise the overflow guard
+    (see :func:`hmm_reset_constants`). I itself is not modified. There is no upper clamp on L:
+    L >= L_stop ends the reset, so it would never change the result.
 
     All arguments are QUA fixed variables except `constants`, from
     :func:`hmm_reset_constants`.
     """
-    # NOTE (overflow): QUA fixed wraps around outside [-8, 8) instead of saturating. Only the
-    # constants are range-checked in Python; the intermediate values below are not:
-    #   - dI = +-(I - I_mid) is unbounded by the filter when use_L_clip is False,
-    #   - L + dI is formed before the clamp, so |L_max| + |dI| must stay below 8.
-    # With raw demodulation values (~1e-3) this cannot happen, but a wrap would flip the sign of
-    # L and cause a spurious x180. If this is ever used with larger I scales, either clip dI
-    # (use_L_clip) or clamp I before the update.
+    I_lo, I_hi, I_mid = constants["I_lo"], constants["I_hi"], constants["I_mid"]
+    I_clamped = Util.cond(I > I_hi, I_hi, Util.cond(I < I_lo, I_lo, I))
     if constants["g_above_e"]:
-        assign(dI, I - constants["I_mid"])
+        assign(dI, I_clamped - I_mid)
     else:
-        assign(dI, constants["I_mid"] - I)
-    if constants["dI_clip"] is not None:
-        _clamp(dI, -constants["dI_clip"], constants["dI_clip"])
+        assign(dI, I_mid - I_clamped)
     assign(L, L + dI)
-    _clamp(L, constants["L_min"], constants["L_max"])
+    assign(L, Util.cond(L < constants["L_min"], constants["L_min"], L))

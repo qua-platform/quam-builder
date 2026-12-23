@@ -393,7 +393,9 @@ class BaseTransmon(Qubit):
             dead_time (int): Wait after every measurement [ns], a multiple of 4. It must match the
                 spacing the HMM parameters were calibrated at. Default is 400.
             L_min (float): Lower clamp of L, the strongest belief in e [nats]. Default is -4.
-            L_max (float): Upper clamp of L, the strongest belief in g [nats]. Default is 7.5.
+            L_max (float): The strongest belief in g the model can reach [nats], from
+                calibration. Only checked against ``L_init`` and ``L_stop``; L is not clamped to
+                it, since L >= ``L_stop`` ends the reset. Default is 7.5.
             L_clip (float, optional): Clip of |llr| of a single measurement [nats], applied only
                 when ``use_L_clip`` is True. Default is None.
             use_L_clip (bool): Apply ``L_clip`` (double clamp). Default is False.
@@ -425,7 +427,7 @@ class BaseTransmon(Qubit):
         )
 
         # TODO (tests): the generated QUA is only checked to compile. Not yet covered: the
-        # g_above_e=True branch, the flip-and-negate step, the stop condition and the L_clip
+        # g_above_e=True branch, the flip-and-negate step, the stop condition and the I
         # clamp in the program (e.g. via generate_qua_script or a Python reference filter on
         # synthetic I traces). Deferred while this is used on IQCC only.
 
