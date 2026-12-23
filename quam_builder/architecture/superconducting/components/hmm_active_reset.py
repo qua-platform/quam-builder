@@ -29,7 +29,19 @@ from typing import Optional, Union
 
 from qm.qua import Util, assign
 
-__all__ = ["hmm_reset_constants", "update_hmm_belief", "validate_hmm_reset_parameters"]
+__all__ = [
+    "HMM_RESET_TYPE",
+    "HMM_RESET_MACRO_NAME",
+    "hmm_reset_constants",
+    "update_hmm_belief",
+    "validate_hmm_reset_parameters",
+]
+
+# The reset_type of the HMM active reset, as passed to BaseTransmon.reset. The Literal annotations
+# of BaseTransmon.reset and HmmResetMacro.reset_type must spell it out; a test keeps them in step.
+HMM_RESET_TYPE = "active_hmm"
+# The key of the HmmResetMacro in qubit.macros that BaseTransmon.reset(HMM_RESET_TYPE) reads.
+HMM_RESET_MACRO_NAME = f"reset_{HMM_RESET_TYPE}"
 
 _FIXED_MAX = 8.0  # QUA fixed is a 4.28 number in [-8, 8)
 _FIXED_LSB = 2.0**-28  # resolution of a QUA fixed

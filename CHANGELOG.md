@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
-- Superconducting - HMM active reset (`HmmResetMacro`, `BaseTransmon.reset_qubit_active_hmm`, `qubit.reset("active_hmm")`): a real-time clamped log-likelihood-ratio filter on the readout I quadrature that plays x180 when the belief in e is strong enough and stops once g is confirmed. The filter thresholds (`L_*`), `dead_time` and the step limit `max_attempts` are fields of `HmmResetMacro`, validated when it is created; stored as `qubit.macros["reset"]`, they are also used by `qubit.reset("active_hmm")`, which otherwise falls back to the method defaults with a warning. The blob statistics `mu_g`, `mu_e`, `sigma` are read from the readout pulse, for now only `DrachmaReadoutPulse` (#180).
+- Superconducting - HMM active reset (`HmmResetMacro`, `BaseTransmon.reset_qubit_active_hmm`, `qubit.reset("active_hmm")`): a real-time clamped log-likelihood-ratio filter on the readout I quadrature that plays x180 when the belief in e is strong enough and stops once g is confirmed. The filter thresholds (`L_*`), `dead_time` and the step limit `max_attempts` are fields of `HmmResetMacro`, validated when it is created; stored as `qubit.macros["reset_active_hmm"]` (`HMM_RESET_MACRO_NAME`), they are also used by `qubit.reset("active_hmm")`, which otherwise falls back to the method defaults with a warning. The blob statistics `mu_g`, `mu_e`, `sigma` are read from the readout pulse, for now only `DrachmaReadoutPulse` (#180).
 
 ## [0.10.0] - 2026-12-16
 

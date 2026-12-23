@@ -53,7 +53,7 @@ All single-qubit macros operate on any `BaseTransmon` subtype (`FixedFrequencyTr
 |---|---|---|
 | `MeasureMacro` | `"measure"` | Plays a readout pulse and performs I/Q integration with threshold-based state discrimination. Default pulse: `"readout"`. |
 | `ResetMacro` | `"reset"` | Resets a qubit via thermalization, active (measure-and-pulse), or active GEF. Default: active reset using `"x180"` and `"readout"`. |
-| `HmmResetMacro` | `"reset"` | HMM active reset (`reset_type="active_hmm"`), stored in place of `ResetMacro`: filter thresholds `L_*`, `dead_time` and `max_attempts` on the macro, blob statistics `mu_g`/`mu_e`/`sigma` on the readout pulse (currently `DrachmaReadoutPulse`). `qubit.reset("active_hmm")` also uses its parameters. Not added by default. |
+| `HmmResetMacro` | `"reset_active_hmm"` | HMM active reset (`reset_type="active_hmm"`), stored next to the `"reset"` macro: filter thresholds `L_*`, `dead_time` and `max_attempts` on the macro, blob statistics `mu_g`/`mu_e`/`sigma` on the readout pulse (currently `DrachmaReadoutPulse`). `qubit.reset("active_hmm")` also uses its parameters. Not added by default. |
 | `VirtualZMacro` | `"rz"` | Applies a frame rotation on the XY drive channel (instantaneous, no hardware pulse). |
 | `DelayMacro` | `"delay"` | Inserts a wait across all qubit channels for the specified duration. |
 | `IdMacro` | `"id"` | Aligns all qubit channels (identity operation). |

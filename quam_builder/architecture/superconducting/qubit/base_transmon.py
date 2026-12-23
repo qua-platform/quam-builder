@@ -22,6 +22,8 @@ from qm.qua.type_hints import QuaVariable
 from quam.components.quantum_components import Qubit
 from quam.core import quam_dataclass
 from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    HMM_RESET_MACRO_NAME,
+    HMM_RESET_TYPE,
     hmm_reset_constants,
     update_hmm_belief,
 )
@@ -261,9 +263,10 @@ class BaseTransmon(Qubit):
                 For ``reset_type="active"``, ``max_attempts=1`` selects a single-shot
                 active reset (one measure-and-conditional-pi cycle, no retry loop).
                 For ``reset_type="active_hmm"``, see :meth:`reset_qubit_active_hmm`. The parameters
-                not given here are taken from ``self.macros["reset"]`` when it is an
-                ``HmmResetMacro``, so the calibrated values are used; otherwise the defaults of
-                :meth:`reset_qubit_active_hmm` are used, with a warning.
+                not given here are taken from ``self.macros["reset_active_hmm"]``
+                (``HMM_RESET_MACRO_NAME``) when it is an ``HmmResetMacro``, so the calibrated
+                values are used; otherwise the defaults of :meth:`reset_qubit_active_hmm` are
+                used, with a warning.
 
         Returns:
             None
@@ -279,7 +282,7 @@ class BaseTransmon(Qubit):
                 self.reset_qubit_active(**kwargs)
             elif reset_type == "active_gef":
                 self.reset_qubit_active_gef(**kwargs)
-            elif reset_type == "active_hmm":
+            elif reset_type == HMM_RESET_TYPE:
                 self.reset_qubit_active_hmm(**self._active_hmm_reset_kwargs(kwargs, log_callable))
         else:
             if log_callable is None:
@@ -290,14 +293,14 @@ class BaseTransmon(Qubit):
         self, kwargs: Dict[str, Any], log_callable: Optional[Callable] = None
     ) -> Dict[str, Any]:
         """The arguments of :meth:`reset_qubit_active_hmm` for :meth:`reset`: ``kwargs`` on top of
-        the parameters of ``self.macros["reset"]`` when it is an ``HmmResetMacro``."""
+        the parameters of ``self.macros[HMM_RESET_MACRO_NAME]`` when it is an ``HmmResetMacro``."""
         # Imported here: the custom gates import the qubit classes.
         from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
             HMM_RESET_FIELDS,
             HmmResetMacro,
         )
 
-        macro = self.macros.get("reset")
+        macro = self.macros.get(HMM_RESET_MACRO_NAME)
         if isinstance(macro, HmmResetMacro):
             return {**macro.hmm_reset_kwargs(), **kwargs}
         defaulted = [name for name in HMM_RESET_FIELDS if name not in kwargs]
@@ -305,7 +308,8 @@ class BaseTransmon(Qubit):
             if log_callable is None:
                 log_callable = getLogger(__name__).warning
             log_callable(
-                f"{self.name}: reset('active_hmm') found no HmmResetMacro in macros['reset'], so "
+                f"{self.name}: reset({HMM_RESET_TYPE!r}) found no HmmResetMacro in "
+                f"macros[{HMM_RESET_MACRO_NAME!r}], so "
                 f"{', '.join(defaulted)} use the defaults of reset_qubit_active_hmm, not "
                 "calibrated values."
             )
@@ -417,8 +421,8 @@ class BaseTransmon(Qubit):
         The blob statistics ``mu_g``, ``mu_e`` and ``sigma`` are read from the readout pulse (for
         now only :class:`DrachmaReadoutPulse` has them). The other parameters are arguments here
         and fields of ``HmmResetMacro``, which forwards them. :meth:`reset` with
-        ``reset_type="active_hmm"`` takes them from ``self.macros["reset"]`` when it is an
-        ``HmmResetMacro``.
+        ``reset_type="active_hmm"`` takes them from ``self.macros["reset_active_hmm"]`` when it is
+        an ``HmmResetMacro``.
 
         Args:
             save_qua_var (Optional[StreamType]): Stream to save the number of measurements to.

@@ -9,6 +9,7 @@ from quam_builder.architecture.superconducting.components.readout_resonator impo
     ReadoutResonatorIQ,
 )
 from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    HMM_RESET_TYPE,
     validate_hmm_reset_parameters,
 )
 from quam_builder.architecture.superconducting.custom_gates.flux_tunable_transmon_pair.utils import (
@@ -162,9 +163,10 @@ class HmmResetMacro(ResetMacro):
     ``mu_e`` and ``sigma`` are read from ``readout_pulse`` (for now only ``DrachmaReadoutPulse``
     has them).
 
-    Stored as ``qubit.macros["reset"]``, these parameters are also used by
-    ``qubit.reset("active_hmm")``, so code that selects the reset by ``reset_type`` runs the
-    calibrated HMM reset.
+    Store it as ``qubit.macros["reset_active_hmm"]`` (``HMM_RESET_MACRO_NAME``): there its
+    parameters are also used by ``qubit.reset("active_hmm")``, so code that selects the reset by
+    ``reset_type`` runs the calibrated HMM reset. ``qubit.macros["reset"]`` is left to the default
+    reset.
 
     The parameters are validated when the macro is created; the blob statistics are checked when
     the QUA program is built.
@@ -182,10 +184,10 @@ class HmmResetMacro(ResetMacro):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if self.reset_type != "active_hmm":
+        if self.reset_type != HMM_RESET_TYPE:
             raise ValueError(
                 f"HmmResetMacro only performs the HMM active reset, so reset_type must be "
-                f"'active_hmm', got {self.reset_type!r}. Use ResetMacro for other reset types."
+                f"{HMM_RESET_TYPE!r}, got {self.reset_type!r}. Use ResetMacro for other reset types."
             )
         validate_hmm_reset_parameters(
             **{name: getattr(self, name) for name in HMM_RESET_FIELDS},

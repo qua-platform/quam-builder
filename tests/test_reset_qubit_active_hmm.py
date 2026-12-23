@@ -1,4 +1,5 @@
 import inspect
+import typing
 import warnings
 from typing import Optional
 
@@ -9,6 +10,8 @@ from quam.components.channels import IQChannel
 from quam.components.pulses import SquarePulse, SquareReadoutPulse
 
 from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    HMM_RESET_MACRO_NAME,
+    HMM_RESET_TYPE,
     hmm_reset_constants,
 )
 from quam_builder.architecture.superconducting.components.readout_resonator import (
@@ -356,7 +359,7 @@ def _capture_reset_qubit_active_hmm(monkeypatch) -> dict:
 def test_qubit_reset_active_hmm_uses_the_reset_macro(monkeypatch):
     """qubit.reset("active_hmm") takes the HmmResetMacro parameters; kwargs override them."""
     transmon = _transmon(_drachma())
-    transmon.macros["reset"] = HmmResetMacro(dead_time=500, L_stop=5.0, max_attempts=7)
+    transmon.macros[HMM_RESET_MACRO_NAME] = HmmResetMacro(dead_time=500, L_stop=5.0, max_attempts=7)
     received = _capture_reset_qubit_active_hmm(monkeypatch)
     messages: list = []
     transmon.reset("active_hmm", log_callable=messages.append, L_stop=4.8)
@@ -393,6 +396,29 @@ def test_qubit_reset_active_hmm_without_macro_all_given_does_not_warn(monkeypatc
 
 def test_qubit_reset_active_hmm_with_macro_compiles():
     transmon = _transmon(_drachma())
-    transmon.macros["reset"] = HmmResetMacro()
+    transmon.macros[HMM_RESET_MACRO_NAME] = HmmResetMacro()
     with program():
         transmon.reset("active_hmm")
+
+
+def test_hmm_reset_type_matches_the_literals():
+    """The Literal annotations spell the reset type out; they must match HMM_RESET_TYPE."""
+    assert HMM_RESET_MACRO_NAME == f"reset_{HMM_RESET_TYPE}"
+    reset_types = typing.get_args(
+        inspect.signature(FixedFrequencyTransmon.reset).parameters["reset_type"].annotation
+    )
+    assert HMM_RESET_TYPE in reset_types
+    macro_types = typing.get_args(typing.get_type_hints(HmmResetMacro)["reset_type"])
+    assert macro_types == (HMM_RESET_TYPE,)
+    assert HmmResetMacro().reset_type == HMM_RESET_TYPE
+
+
+def test_qubit_reset_active_hmm_ignores_an_hmm_macro_under_reset(monkeypatch):
+    """Only macros[HMM_RESET_MACRO_NAME] is read; an HmmResetMacro under "reset" is not."""
+    transmon = _transmon(_drachma())
+    transmon.macros["reset"] = HmmResetMacro(dead_time=500)
+    received = _capture_reset_qubit_active_hmm(monkeypatch)
+    messages: list = []
+    transmon.reset(HMM_RESET_TYPE, log_callable=messages.append)
+    assert received == {}
+    assert len(messages) == 1 and HMM_RESET_MACRO_NAME in messages[0]
