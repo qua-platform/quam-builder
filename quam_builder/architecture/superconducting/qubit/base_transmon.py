@@ -442,7 +442,7 @@ class BaseTransmon(Qubit):
             self.resonator.measure(readout_pulse_name, qua_vars=(I, Q))
             # The belief update below runs on the core in parallel with this wait, so its
             # latency is hidden as long as dead_time covers it.
-            self.resonator.wait(dead_time // 4)
+            self.resonator.wait(constants["dead_time_cycles"])
             update_hmm_belief(L, I, dI, constants)
             assign(flip, L < constants["L_flip"])
             self.xy.align(self.resonator.name)

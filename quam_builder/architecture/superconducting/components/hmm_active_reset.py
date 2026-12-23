@@ -19,7 +19,7 @@ Where the parameters live: the blob statistics (mu_g, mu_e, sigma) belong to the
 limit max_attempts belong to the ``ResetMacro``.
 """
 
-from typing import Optional
+from typing import Optional, Union
 
 from qm.qua import Util, assign
 
@@ -44,7 +44,7 @@ def hmm_reset_constants(
     L_flip: float,
     L_stop: float,
     max_attempts: int,
-    dead_time: int,
+    dead_time: Union[int, float],
     label: str = "HMM active reset",
 ) -> dict:
     """Validate the HMM active-reset parameters and convert them to QUA units.
@@ -67,13 +67,15 @@ def hmm_reset_constants(
         L_flip (float): Play x180 and negate L when L drops below this value [nats].
         L_stop (float): The reset ends once L reaches this value [nats].
         max_attempts (int): Maximum number of measurements of one reset, a positive integer.
-        dead_time (int): Wait after every measurement [ns], a multiple of 4 and at least 16. It
-            must match the spacing the HMM parameters were calibrated at.
+        dead_time (int): Wait after every measurement [ns], a multiple of 4 and at least 16. A
+            float with a whole-number value (e.g. 400.0) is accepted and cast to int. It must
+            match the spacing the HMM parameters were calibrated at.
         label (str): Prefix of error messages.
 
     Returns:
-        dict with keys g_above_e (bool), I_mid, L_min, L_max, L_init, L_flip, L_stop and
-        dI_clip (None unless use_L_clip), with L values divided by |llr_slope|.
+        dict with keys g_above_e (bool), I_mid, L_min, L_max, L_init, L_flip, L_stop,
+        dI_clip (None unless use_L_clip), with L values divided by |llr_slope|, and
+        dead_time_cycles (int), the wait after every measurement in 4 ns clock cycles.
 
     Raises:
         ValueError: If mu_g, mu_e or sigma is unset, the blobs coincide, the bounds are not
@@ -109,8 +111,20 @@ def hmm_reset_constants(
         raise ValueError(f"{label}: max_attempts must be a strictly positive integer.")
     if use_L_clip and (L_clip is None or L_clip <= 0):
         raise ValueError(f"{label}: use_L_clip is True, so L_clip must be set and positive.")
-    if dead_time < 16 or dead_time % 4 != 0:
-        raise ValueError(f"{label}: dead_time must be a multiple of 4 and at least 16 ns.")
+    # dead_time goes to wait() in clock cycles, which needs an int. A whole-number float (e.g.
+    # 400.0 from JSON) is cast; a fractional one is rejected rather than silently truncated.
+    if isinstance(dead_time, float) and dead_time.is_integer():
+        dead_time = int(dead_time)
+    if (
+        not isinstance(dead_time, int)
+        or isinstance(dead_time, bool)
+        or dead_time < 16
+        or dead_time % 4 != 0
+    ):
+        raise ValueError(
+            f"{label}: dead_time must be a whole number of ns, a multiple of 4 and at least 16, "
+            f"got {dead_time!r}."
+        )
 
     scale = abs(mu_g - mu_e) / sigma**2  # |llr_slope| [nats / raw]
     constants = {
@@ -136,6 +150,7 @@ def hmm_reset_constants(
                 f"{label}: {key}={value:.4g} in QUA units is below {_FIXED_MIN:.2g} and would "
                 "be rounded by more than 1 % in a QUA fixed. Check mu_g, mu_e and sigma."
             )
+    constants["dead_time_cycles"] = dead_time // 4
     return constants
 
 

@@ -119,6 +119,8 @@ def test_constants_mu_e_above_mu_g():
         dict(L_min=-5.0),  # |L_min| >= L_stop: a flip could end the reset unconfirmed
         dict(L_min=-5.0, use_L_clip=True, L_clip=1.0),  # same with the clip on
         dict(dead_time=10),
+        dict(dead_time=400.5),  # fractional ns: rejected, not truncated
+        dict(dead_time=True),
         dict(max_attempts=0),
         dict(use_L_clip=True),
         dict(use_L_clip=True, L_clip=-1.0),
@@ -133,6 +135,13 @@ def test_constants_reject_volts_scale():
     """Values far outside the raw-unit scale do not fit in a QUA fixed."""
     with pytest.raises(ValueError, match="fixed"):
         _constants(mu_g=0.0, mu_e=1e-3, sigma=1e-1)
+
+
+def test_constants_dead_time_cycles():
+    """dead_time is returned in clock cycles; a whole-number float is cast to int."""
+    assert _constants()["dead_time_cycles"] == 100
+    cycles = _constants(dead_time=400.0)["dead_time_cycles"]
+    assert cycles == 100 and isinstance(cycles, int)
 
 
 def test_L_clip_used_only_with_flag():
