@@ -78,9 +78,11 @@ def hmm_reset_constants(
         L_flip (float): Play x180 and negate L when L drops below this value [nats].
         L_stop (float): The reset ends once L reaches this value [nats].
         max_attempts (int): Maximum number of measurements of one reset, a positive integer.
-        dead_time (int): Wait after every measurement [ns], a multiple of 4 and at least 16. A
-            float with a whole-number value (e.g. 400.0) is accepted and cast to int. It must
-            match the spacing the HMM parameters were calibrated at.
+        dead_time (int): Wait between the end of every measurement and the pi-pulse slot [ns]
+            (the resonator ring-down), a multiple of 4 and at least 16. A float with a
+            whole-number value (e.g. 400.0) is accepted and cast to int. Measurements start
+            t_readout + dead_time + t_pi apart, and the parameters must be calibrated at that
+            interval.
         label (str): Prefix of error messages.
 
     Returns:

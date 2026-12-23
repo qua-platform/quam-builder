@@ -380,6 +380,12 @@ class BaseTransmon(Qubit):
         ``dead_time``, L is updated with the clamped Gaussian log-likelihood ratio of I, and if
         L < ``L_flip`` an x180 is played and L is negated.
 
+        Every step takes the same time whether or not it flips: a conditional ``play`` always
+        takes the full pulse length on ``xy`` (it plays zeros when the condition is False). So
+        consecutive measurements start ``t_readout + dead_time + t_pi`` apart, where ``t_pi`` is
+        the length of ``pi_pulse_name``, and the HMM parameters (blob statistics and ``L_*``)
+        must be calibrated at that same interval.
+
         The blob statistics ``mu_g``, ``mu_e`` and ``sigma`` are read from the readout pulse (for
         now only :class:`DrachmaReadoutPulse` has them). The other parameters are arguments here
         and fields of ``ResetMacro`` (``reset_type="active_hmm"``), which forwards them.
@@ -390,8 +396,10 @@ class BaseTransmon(Qubit):
             readout_pulse_name (str): The name of the readout pulse, which carries ``mu_g``,
                 ``mu_e`` and ``sigma``. Default is "readout".
             max_attempts (int): Maximum number of measurements of one reset. Default is 10.
-            dead_time (int): Wait after every measurement [ns], a multiple of 4. It must match the
-                spacing the HMM parameters were calibrated at. Default is 400.
+            dead_time (int): Wait between the end of every measurement and the pi-pulse slot
+                [ns], a multiple of 4: the resonator ring-down before the pi pulse may play. It is
+                not the full interval between measurements, which also includes the readout and
+                the pi-pulse slot (see above). Default is 400.
             L_min (float): Lower clamp of L, the strongest belief in e [nats]. Default is -4.
             L_max (float): The strongest belief in g the model can reach [nats], from
                 calibration. Only checked against ``L_init`` and ``L_stop``; L is not clamped to
@@ -442,12 +450,14 @@ class BaseTransmon(Qubit):
         self.align()
         with while_((L < constants["L_stop"]) & (steps < max_attempts)):
             self.resonator.measure(readout_pulse_name, qua_vars=(I, Q))
-            # The belief update below runs on the core in parallel with this wait, so its
-            # latency is hidden as long as dead_time covers it.
+            # dead_time: resonator ring-down before the pi-pulse slot. The belief update below
+            # runs on the core in parallel with this wait, so its latency is hidden as long as
+            # dead_time covers it.
             self.resonator.wait(constants["dead_time_cycles"])
             update_hmm_belief(L, I, dI, constants)
             assign(flip, L < constants["L_flip"])
             self.xy.align(self.resonator.name)
+            # Takes the full pulse length even when flip is False, so every step lasts the same.
             self.xy.play(pi_pulse_name, condition=flip)
             assign(L, Util.cond(flip, -L, L))
             self.xy.align(self.resonator.name)

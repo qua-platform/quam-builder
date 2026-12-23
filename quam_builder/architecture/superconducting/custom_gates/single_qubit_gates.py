@@ -164,6 +164,7 @@ class ResetMacro(QubitMacro):
         elif self.reset_type == "active_hmm":
             pi_pulse_duration = get_pulse(self.pi_pulse, self.qubit).length
             readout_pulse_duration = get_pulse(self.readout_pulse, self.qubit).length
+            # A conditional pi pulse takes its full length even when not played.
             step_duration = pi_pulse_duration + readout_pulse_duration + self.dead_time
             return step_duration * self.max_attempts * 1e-9  # convert to seconds
         else:  # active_gef
