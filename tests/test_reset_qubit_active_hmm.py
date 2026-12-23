@@ -116,6 +116,8 @@ def test_constants_mu_e_above_mu_g():
         dict(sigma=0.0),
         dict(L_flip=5.0),
         dict(L_flip=-4.0),  # == L_min: the strict L < L_flip could never fire
+        dict(L_min=-5.0),  # |L_min| >= L_stop: a flip could end the reset unconfirmed
+        dict(L_min=-5.0, use_L_clip=True, L_clip=1.0),  # same with the clip on
         dict(dead_time=10),
         dict(max_attempts=0),
         dict(use_L_clip=True),

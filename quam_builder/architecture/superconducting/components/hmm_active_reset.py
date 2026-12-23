@@ -56,9 +56,9 @@ def hmm_reset_constants(
         mu_g (float): Centre of the g blob on I, raw demodulation units (same units as `threshold`).
         mu_e (float): Centre of the e blob on I, raw demodulation units.
         sigma (float): Common width of both blobs on I, raw demodulation units.
-        L_min (float): Lower clamp of L, i.e. the strongest belief in e [nats]. Without
-            use_L_clip it must satisfy |L_min| < L_stop, so a flip (L -> -L) never ends the
-            reset on its own and the result is always confirmed by a measurement.
+        L_min (float): Lower clamp of L, i.e. the strongest belief in e [nats]. It must satisfy
+            |L_min| < L_stop, so a flip (L -> -L) never ends the reset on its own and the result
+            is always confirmed by a measurement.
         L_max (float): Upper clamp of L, i.e. the strongest belief in g [nats].
         L_clip (float, optional): Clip of |llr| of a single measurement [nats], e.g. the log-odds of
             the thermal population ln(p_eg / p_ge). Applied only when use_L_clip is True.
@@ -77,9 +77,9 @@ def hmm_reset_constants(
 
     Raises:
         ValueError: If mu_g, mu_e or sigma is unset, the blobs coincide, the bounds are not
-            ordered as L_min < L_flip < L_stop <= L_max, L_init is out of range, |L_min| >= L_stop
-            without use_L_clip, max_attempts or dead_time is invalid, or a value does not fit in a
-            QUA fixed (range or resolution).
+            ordered as L_min < L_flip < L_stop <= L_max, L_init is out of range, |L_min| >= L_stop,
+            max_attempts or dead_time is invalid, or a value does not fit in a QUA fixed (range
+            or resolution).
     """
     if mu_g is None or mu_e is None or sigma is None:
         raise ValueError(
@@ -99,13 +99,12 @@ def hmm_reset_constants(
         raise ValueError(
             f"{label}: needs L_min <= L_init <= L_max and L_init < L_stop, got L_init={L_init}."
         )
-    if not use_L_clip and abs(L_min) >= L_stop:
+    if abs(L_min) >= L_stop:
         # A flip maps L -> -L <= |L_min|; keeping that below L_stop forces at least one more
-        # measurement after every flip, so the reset never ends on an unconfirmed x180.
-        raise ValueError(
-            f"{label}: without use_L_clip, needs |L_min| < L_stop, got "
-            f"L_min={L_min}, L_stop={L_stop}."
-        )
+        # measurement after every flip, so the reset never ends on an unconfirmed x180. This
+        # holds with use_L_clip too: L_clip bounds one update, not how far L can sink over
+        # several. Since L_stop <= L_max, it also keeps the negated L within L_max.
+        raise ValueError(f"{label}: needs |L_min| < L_stop, got L_min={L_min}, L_stop={L_stop}.")
     if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
         raise ValueError(f"{label}: max_attempts must be a strictly positive integer.")
     if use_L_clip and (L_clip is None or L_clip <= 0):
