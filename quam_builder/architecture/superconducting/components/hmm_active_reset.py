@@ -21,7 +21,7 @@ and (I_mid - I) when mu_e > mu_g, so a g-like measurement always increases L.
 
 Where the parameters live: the blob statistics (mu_g, mu_e, sigma) belong to the readout pulse
 (for now only :class:`DrachmaReadoutPulse` has them); the L parameters, dead_time and the step
-limit max_attempts belong to the ``ResetMacro``.
+limit max_attempts belong to the ``HmmResetMacro``.
 """
 
 import warnings
@@ -29,7 +29,7 @@ from typing import Optional, Union
 
 from qm.qua import Util, assign
 
-__all__ = ["hmm_reset_constants", "update_hmm_belief"]
+__all__ = ["hmm_reset_constants", "update_hmm_belief", "validate_hmm_reset_parameters"]
 
 _FIXED_MAX = 8.0  # QUA fixed is a 4.28 number in [-8, 8)
 _FIXED_LSB = 2.0**-28  # resolution of a QUA fixed
@@ -39,6 +39,70 @@ _FIXED_MIN = 100 * _FIXED_LSB
 _FIXED_MARGIN = 2.0**-16
 # The blobs should lie within the I clamp out to this many sigma, or the clamp distorts the llr.
 _BLOB_SIGMAS = 5
+
+
+def validate_hmm_reset_parameters(
+    *,
+    L_min: float,
+    L_max: float,
+    L_clip: Optional[float],
+    use_L_clip: bool,
+    L_init: float,
+    L_flip: float,
+    L_stop: float,
+    max_attempts: int,
+    dead_time: Union[int, float],
+    label: str = "HMM active reset",
+) -> int:
+    """Validate the HMM active-reset parameters that do not depend on the readout pulse.
+
+    These are the checks of :func:`hmm_reset_constants` that need no blob statistics, so they can
+    run at config time (``HmmResetMacro.__post_init__``). See that function for the arguments.
+
+    Returns:
+        dead_time as an int (a whole-number float is cast).
+
+    Raises:
+        ValueError: If the bounds are not ordered as L_min < L_flip < L_stop <= L_max, L_init is
+            out of range, |L_min| >= L_stop, max_attempts or dead_time is invalid, or use_L_clip
+            is True without a positive L_clip.
+    """
+    # L_flip must be strictly above L_min: L is clamped to >= L_min and the flip test is the
+    # strict L < L_flip, so L_flip == L_min would never flip.
+    if not L_min < L_flip < L_stop <= L_max:
+        raise ValueError(
+            f"{label}: needs L_min < L_flip < L_stop <= L_max, got "
+            f"{L_min}, {L_flip}, {L_stop}, {L_max}."
+        )
+    if not (L_min <= L_init <= L_max and L_init < L_stop):
+        raise ValueError(
+            f"{label}: needs L_min <= L_init <= L_max and L_init < L_stop, got L_init={L_init}."
+        )
+    if abs(L_min) >= L_stop:
+        # A flip maps L -> -L <= |L_min|; keeping that below L_stop forces at least one more
+        # measurement after every flip, so the reset never ends on an unconfirmed x180. This
+        # holds with use_L_clip too: L_clip bounds one update, not how far L can sink over
+        # several.
+        raise ValueError(f"{label}: needs |L_min| < L_stop, got L_min={L_min}, L_stop={L_stop}.")
+    if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
+        raise ValueError(f"{label}: max_attempts must be a strictly positive integer.")
+    if use_L_clip and (L_clip is None or L_clip <= 0):
+        raise ValueError(f"{label}: use_L_clip is True, so L_clip must be set and positive.")
+    # dead_time goes to wait() in clock cycles, which needs an int. A whole-number float (e.g.
+    # 400.0 from JSON) is cast; a fractional one is rejected rather than silently truncated.
+    if isinstance(dead_time, float) and dead_time.is_integer():
+        dead_time = int(dead_time)
+    if (
+        not isinstance(dead_time, int)
+        or isinstance(dead_time, bool)
+        or dead_time < 16
+        or dead_time % 4 != 0
+    ):
+        raise ValueError(
+            f"{label}: dead_time must be a whole number of ns, a multiple of 4 and at least 16, "
+            f"got {dead_time!r}."
+        )
+    return dead_time
 
 
 def hmm_reset_constants(
@@ -59,7 +123,7 @@ def hmm_reset_constants(
 ) -> dict:
     """Validate the HMM active-reset parameters and convert them to QUA units.
 
-    The blob parameters come from the readout pulse; the others from the ``ResetMacro``
+    The blob parameters come from the readout pulse; the others from the ``HmmResetMacro``
     (or the arguments of :meth:`BaseTransmon.reset_qubit_active_hmm`).
 
     Args:
@@ -113,41 +177,18 @@ def hmm_reset_constants(
         )
     if sigma <= 0 or mu_g == mu_e:
         raise ValueError(f"{label}: needs sigma > 0 and mu_g != mu_e.")
-    # L_flip must be strictly above L_min: L is clamped to >= L_min and the flip test is the
-    # strict L < L_flip, so L_flip == L_min would never flip.
-    if not L_min < L_flip < L_stop <= L_max:
-        raise ValueError(
-            f"{label}: needs L_min < L_flip < L_stop <= L_max, got "
-            f"{L_min}, {L_flip}, {L_stop}, {L_max}."
-        )
-    if not (L_min <= L_init <= L_max and L_init < L_stop):
-        raise ValueError(
-            f"{label}: needs L_min <= L_init <= L_max and L_init < L_stop, got L_init={L_init}."
-        )
-    if abs(L_min) >= L_stop:
-        # A flip maps L -> -L <= |L_min|; keeping that below L_stop forces at least one more
-        # measurement after every flip, so the reset never ends on an unconfirmed x180. This
-        # holds with use_L_clip too: L_clip bounds one update, not how far L can sink over
-        # several.
-        raise ValueError(f"{label}: needs |L_min| < L_stop, got L_min={L_min}, L_stop={L_stop}.")
-    if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
-        raise ValueError(f"{label}: max_attempts must be a strictly positive integer.")
-    if use_L_clip and (L_clip is None or L_clip <= 0):
-        raise ValueError(f"{label}: use_L_clip is True, so L_clip must be set and positive.")
-    # dead_time goes to wait() in clock cycles, which needs an int. A whole-number float (e.g.
-    # 400.0 from JSON) is cast; a fractional one is rejected rather than silently truncated.
-    if isinstance(dead_time, float) and dead_time.is_integer():
-        dead_time = int(dead_time)
-    if (
-        not isinstance(dead_time, int)
-        or isinstance(dead_time, bool)
-        or dead_time < 16
-        or dead_time % 4 != 0
-    ):
-        raise ValueError(
-            f"{label}: dead_time must be a whole number of ns, a multiple of 4 and at least 16, "
-            f"got {dead_time!r}."
-        )
+    dead_time = validate_hmm_reset_parameters(
+        L_min=L_min,
+        L_max=L_max,
+        L_clip=L_clip,
+        use_L_clip=use_L_clip,
+        L_init=L_init,
+        L_flip=L_flip,
+        L_stop=L_stop,
+        max_attempts=max_attempts,
+        dead_time=dead_time,
+        label=label,
+    )
 
     scale = abs(mu_g - mu_e) / sigma**2  # |llr_slope| [nats / raw]
     constants = {

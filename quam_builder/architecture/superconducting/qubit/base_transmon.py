@@ -260,7 +260,10 @@ class BaseTransmon(Qubit):
             **kwargs: Additional keyword arguments passed to the active reset methods.
                 For ``reset_type="active"``, ``max_attempts=1`` selects a single-shot
                 active reset (one measure-and-conditional-pi cycle, no retry loop).
-                For ``reset_type="active_hmm"``, see :meth:`reset_qubit_active_hmm`.
+                For ``reset_type="active_hmm"``, see :meth:`reset_qubit_active_hmm`. The parameters
+                not given here are taken from ``self.macros["reset"]`` when it is an
+                ``HmmResetMacro``, so the calibrated values are used; otherwise the defaults of
+                :meth:`reset_qubit_active_hmm` are used, with a warning.
 
         Returns:
             None
@@ -277,11 +280,36 @@ class BaseTransmon(Qubit):
             elif reset_type == "active_gef":
                 self.reset_qubit_active_gef(**kwargs)
             elif reset_type == "active_hmm":
-                self.reset_qubit_active_hmm(**kwargs)
+                self.reset_qubit_active_hmm(**self._active_hmm_reset_kwargs(kwargs, log_callable))
         else:
             if log_callable is None:
                 log_callable = getLogger(__name__).warning
             log_callable("For simulating the QUA program, the qubit reset has been skipped.")
+
+    def _active_hmm_reset_kwargs(
+        self, kwargs: Dict[str, Any], log_callable: Optional[Callable] = None
+    ) -> Dict[str, Any]:
+        """The arguments of :meth:`reset_qubit_active_hmm` for :meth:`reset`: ``kwargs`` on top of
+        the parameters of ``self.macros["reset"]`` when it is an ``HmmResetMacro``."""
+        # Imported here: the custom gates import the qubit classes.
+        from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
+            HMM_RESET_FIELDS,
+            HmmResetMacro,
+        )
+
+        macro = self.macros.get("reset")
+        if isinstance(macro, HmmResetMacro):
+            return {**macro.hmm_reset_kwargs(), **kwargs}
+        defaulted = [name for name in HMM_RESET_FIELDS if name not in kwargs]
+        if defaulted:
+            if log_callable is None:
+                log_callable = getLogger(__name__).warning
+            log_callable(
+                f"{self.name}: reset('active_hmm') found no HmmResetMacro in macros['reset'], so "
+                f"{', '.join(defaulted)} use the defaults of reset_qubit_active_hmm, not "
+                "calibrated values."
+            )
+        return kwargs
 
     def reset_qubit_thermal(self):
         """
@@ -388,7 +416,9 @@ class BaseTransmon(Qubit):
 
         The blob statistics ``mu_g``, ``mu_e`` and ``sigma`` are read from the readout pulse (for
         now only :class:`DrachmaReadoutPulse` has them). The other parameters are arguments here
-        and fields of ``ResetMacro`` (``reset_type="active_hmm"``), which forwards them.
+        and fields of ``HmmResetMacro``, which forwards them. :meth:`reset` with
+        ``reset_type="active_hmm"`` takes them from ``self.macros["reset"]`` when it is an
+        ``HmmResetMacro``.
 
         Args:
             save_qua_var (Optional[StreamType]): Stream to save the number of measurements to.
@@ -396,7 +426,7 @@ class BaseTransmon(Qubit):
             readout_pulse_name (str): The name of the readout pulse, which carries ``mu_g``,
                 ``mu_e`` and ``sigma``. Default is "readout".
             max_attempts (int): Maximum number of measurements of one reset. Default is 5, the
-                same as ``ResetMacro``.
+                same as ``HmmResetMacro``.
             dead_time (int): Wait between the end of every measurement and the pi-pulse slot
                 [ns], a multiple of 4: the resonator ring-down before the pi pulse may play. It is
                 not the full interval between measurements, which also includes the readout and

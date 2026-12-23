@@ -14,13 +14,17 @@ from quam_builder.architecture.superconducting.components.hmm_active_reset impor
 from quam_builder.architecture.superconducting.components.readout_resonator import (
     ReadoutResonatorIQ,
 )
-from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import ResetMacro
+from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
+    HMM_RESET_FIELDS,
+    HmmResetMacro,
+    ResetMacro,
+)
 from quam_builder.architecture.superconducting.qubit.fixed_frequency_transmon import (
     FixedFrequencyTransmon,
 )
 from quam_builder.common.pulses import DrachmaReadoutPulse
 
-# The L parameters, dead_time and max_attempts, with the defaults of ResetMacro.
+# The L parameters, dead_time and max_attempts, with the defaults of HmmResetMacro.
 _FILTER = dict(
     L_min=-4.0,
     L_max=7.5,
@@ -96,7 +100,7 @@ def test_drachma_blob_defaults_and_serialisation():
 def test_macro_and_qubit_method_defaults_match():
     """The macro fields and reset_qubit_active_hmm share their defaults."""
     signature = inspect.signature(FixedFrequencyTransmon.reset_qubit_active_hmm).parameters
-    macro = ResetMacro(reset_type="active_hmm")
+    macro = HmmResetMacro()
     for name in _FILTER:
         assert getattr(macro, name) == signature[name].default, name
 
@@ -263,8 +267,7 @@ def test_reset_macro_active_hmm_forwards_parameters(monkeypatch):
         "reset_qubit_active_hmm",
         lambda self, *args, **kwargs: received.update(kwargs),
     )
-    reset = ResetMacro(
-        reset_type="active_hmm",
+    reset = HmmResetMacro(
         pi_pulse="x180",
         readout_pulse="readout",
         max_attempts=7,
@@ -289,7 +292,7 @@ def test_reset_macro_active_hmm_forwards_parameters(monkeypatch):
 
 def test_reset_macro_active_hmm_compiles():
     transmon = _transmon(_drachma())
-    reset = ResetMacro(reset_type="active_hmm", pi_pulse="x180", readout_pulse="readout")
+    reset = HmmResetMacro(pi_pulse="x180", readout_pulse="readout")
     transmon.macros["reset_hmm"] = reset
     with program():
         reset.apply()
@@ -298,8 +301,7 @@ def test_reset_macro_active_hmm_compiles():
 def test_reset_macro_active_hmm_inferred_duration():
     """Worst case: (x180 + readout + dead_time) * max_attempts of the macro."""
     transmon = _transmon(_drachma())
-    reset = ResetMacro(
-        reset_type="active_hmm",
+    reset = HmmResetMacro(
         pi_pulse="x180",
         readout_pulse="readout",
         max_attempts=10,
@@ -311,8 +313,86 @@ def test_reset_macro_active_hmm_inferred_duration():
 
 def test_reset_macro_hmm_fields_serialise():
     transmon = _transmon(_drachma())
-    transmon.macros["reset_hmm"] = ResetMacro(
-        reset_type="active_hmm", L_clip=3.0, use_L_clip=True, max_attempts=30
-    )
+    transmon.macros["reset_hmm"] = HmmResetMacro(L_clip=3.0, use_L_clip=True, max_attempts=30)
     d = transmon.macros["reset_hmm"].to_dict()
     assert d["L_clip"] == 3.0 and d["use_L_clip"] is True and d["max_attempts"] == 30
+
+
+def test_reset_macro_saves_no_hmm_fields():
+    """A plain ResetMacro is saved as in 0.10.0: the HMM fields live on HmmResetMacro only."""
+    saved = ResetMacro(reset_type="active").to_dict()
+    assert not set(HMM_RESET_FIELDS) - {"max_attempts"} & set(saved)
+    hmm_saved = HmmResetMacro().to_dict()
+    assert set(HMM_RESET_FIELDS) <= set(hmm_saved) and hmm_saved["reset_type"] == "active_hmm"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(reset_type="active"),
+        dict(dead_time=10),
+        dict(L_flip=5.0),
+        dict(L_min=-5.0),
+        dict(use_L_clip=True),
+        dict(max_attempts=0),
+    ],
+)
+def test_hmm_reset_macro_validates_at_creation(kwargs):
+    """An invalid HMM configuration fails when the macro is created, not when QUA is built."""
+    with pytest.raises(ValueError):
+        HmmResetMacro(**kwargs)
+
+
+def _capture_reset_qubit_active_hmm(monkeypatch) -> dict:
+    received: dict = {}
+    monkeypatch.setattr(
+        FixedFrequencyTransmon,
+        "reset_qubit_active_hmm",
+        lambda self, *args, **kwargs: received.update(kwargs),
+    )
+    return received
+
+
+def test_qubit_reset_active_hmm_uses_the_reset_macro(monkeypatch):
+    """qubit.reset("active_hmm") takes the HmmResetMacro parameters; kwargs override them."""
+    transmon = _transmon(_drachma())
+    transmon.macros["reset"] = HmmResetMacro(dead_time=500, L_stop=5.0, max_attempts=7)
+    received = _capture_reset_qubit_active_hmm(monkeypatch)
+    messages: list = []
+    transmon.reset("active_hmm", log_callable=messages.append, L_stop=4.8)
+    assert received == {
+        "pi_pulse_name": "x180",
+        "readout_pulse_name": "readout",
+        **_FILTER,
+        "max_attempts": 7,
+        "dead_time": 500,
+        "L_stop": 4.8,
+    }
+    assert messages == []
+
+
+def test_qubit_reset_active_hmm_without_macro_warns(monkeypatch):
+    """Without an HmmResetMacro the method defaults are used, with a warning naming them."""
+    transmon = _transmon(_drachma())
+    transmon.macros["reset"] = ResetMacro(reset_type="active")
+    received = _capture_reset_qubit_active_hmm(monkeypatch)
+    messages: list = []
+    transmon.reset("active_hmm", log_callable=messages.append, L_stop=4.8)
+    assert received == {"L_stop": 4.8}
+    assert len(messages) == 1 and "no HmmResetMacro" in messages[0]
+    assert "dead_time" in messages[0] and "L_stop" not in messages[0]
+
+
+def test_qubit_reset_active_hmm_without_macro_all_given_does_not_warn(monkeypatch):
+    transmon = _transmon(_drachma())
+    received = _capture_reset_qubit_active_hmm(monkeypatch)
+    messages: list = []
+    transmon.reset("active_hmm", log_callable=messages.append, **_FILTER)
+    assert received == _FILTER and messages == []
+
+
+def test_qubit_reset_active_hmm_with_macro_compiles():
+    transmon = _transmon(_drachma())
+    transmon.macros["reset"] = HmmResetMacro()
+    with program():
+        transmon.reset("active_hmm")
