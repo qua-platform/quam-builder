@@ -29,7 +29,7 @@ _FILTER = dict(
     L_init=0.0,
     L_flip=-2.0,
     L_stop=4.5,
-    max_attempts=10,
+    max_attempts=5,
     dead_time=400,
 )
 _BLOBS = dict(mu_g=-0.002, mu_e=0.002, sigma=0.001)
@@ -94,12 +94,11 @@ def test_drachma_blob_defaults_and_serialisation():
 
 
 def test_macro_and_qubit_method_defaults_match():
-    """The macro fields and reset_qubit_active_hmm share their defaults (max_attempts aside)."""
+    """The macro fields and reset_qubit_active_hmm share their defaults."""
     signature = inspect.signature(FixedFrequencyTransmon.reset_qubit_active_hmm).parameters
     macro = ResetMacro(reset_type="active_hmm")
     for name in _FILTER:
-        if name != "max_attempts":
-            assert getattr(macro, name) == signature[name].default, name
+        assert getattr(macro, name) == signature[name].default, name
 
 
 def test_constants_mu_e_above_mu_g():
@@ -219,7 +218,7 @@ def test_reset_qua_loop(g_above_e, use_L_clip):
     dI = f"({I_clamped}-{I_mid})" if g_above_e else f"({I_mid}-{I_clamped})"
     L_min, L_flip, L_stop = c["L_min"], c["L_flip"], c["L_stop"]
     expected = [
-        f"with while_(((v4<{L_stop})&(v6<10))):",  # stop at L_stop or max_attempts
+        f"with while_(((v4<{L_stop})&(v6<{_FILTER['max_attempts']}))):",  # stop at L_stop or max_attempts
         f"wait({c['dead_time_cycles']}, 'q1.resonator')",
         f"assign(v3, {dI})",
         "assign(v4, (v4+v3))",

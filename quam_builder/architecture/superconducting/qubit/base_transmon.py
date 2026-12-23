@@ -362,7 +362,7 @@ class BaseTransmon(Qubit):
         save_qua_var: Optional[StreamType] = None,
         pi_pulse_name: str = "x180",
         readout_pulse_name: str = "readout",
-        max_attempts: int = 10,
+        max_attempts: int = 5,
         dead_time: int = 400,
         L_min: float = -4.0,
         L_max: float = 7.5,
@@ -395,7 +395,8 @@ class BaseTransmon(Qubit):
             pi_pulse_name (str): The name of the pi pulse to use for the reset. Default is "x180".
             readout_pulse_name (str): The name of the readout pulse, which carries ``mu_g``,
                 ``mu_e`` and ``sigma``. Default is "readout".
-            max_attempts (int): Maximum number of measurements of one reset. Default is 10.
+            max_attempts (int): Maximum number of measurements of one reset. Default is 5, the
+                same as ``ResetMacro``.
             dead_time (int): Wait between the end of every measurement and the pi-pulse slot
                 [ns], a multiple of 4: the resonator ring-down before the pi pulse may play. It is
                 not the full interval between measurements, which also includes the readout and
