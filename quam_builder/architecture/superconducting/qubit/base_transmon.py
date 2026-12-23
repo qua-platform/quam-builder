@@ -445,8 +445,8 @@ class BaseTransmon(Qubit):
 
         # Tests: the generated QUA of this loop is checked line by line (sign of the update for
         # both g_above_e branches, I clamp, L_min floor, flip and stop) in
-        # tests/test_reset_qubit_active_hmm.py. Its behaviour on hardware is validated by the
-        # qua-libs calibration and validation nodes.
+        # tests/test_reset_qubit_active_hmm.py. Its behaviour on hardware is to be validated by
+        # calibration and validation nodes in a planned qua-libs PR.
 
         I = declare(fixed)
         Q = declare(fixed)
