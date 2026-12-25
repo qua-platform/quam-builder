@@ -1,5 +1,6 @@
 import warnings
-from typing import Literal, Optional, Sequence, Union
+from dataclasses import field
+from typing import Any, Literal, Optional, Sequence, Union
 
 from qm.qua import *
 from qm.qua._expressions import ScalarOfAnyType, VectorOfAnyType
@@ -219,6 +220,10 @@ class CRGate(_QubitPairCrossResonanceDriveHelpers):
     via ``apply()``. Waveform, frame correction, and ``zz_supression_phase_2pi``
     defaults live on the gate macro. ``zz_supression_phase=None`` uses the stored
     phase. A phase of 0 skips the Ry rotations.
+
+    ``fidelity`` collects benchmark results by name (e.g. ``fidelity["Bell_State"]``,
+    ``fidelity["StandardRB"]``), like ``CZGate.fidelity``. A float, the earlier type,
+    still loads.
     """
 
     cr_type: Literal[tuple(CR_TYPES)] = "direct+echo"
@@ -226,6 +231,7 @@ class CRGate(_QubitPairCrossResonanceDriveHelpers):
     qc_frame_correction_2pi: float = 0.0
     qt_frame_correction_2pi: float = 0.0
     zz_supression_phase_2pi: float = 0.0
+    fidelity: Union[float, dict[str, Any]] = field(default_factory=dict)
 
     def get_cr_operation(self, wf_type: Optional[str] = None):
         if not wf_type or wf_type == "default":

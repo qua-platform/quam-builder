@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ## [Unreleased]
 
+### Changed
+
+- Superconducting - `CRGate.fidelity` is a dict of benchmark results by name (`fidelity["Bell_State"]`, `fidelity["StandardRB"]`, ...), like `CZGate.fidelity`, so cross-resonance and CZ pairs store 2Q fidelities in the same place. It defaults to `{}`; a state holding the earlier float still loads.
+
 ## [0.10.0] - 2026-12-16
 
 > **⚠️ Compatibility:** a state holding an `EchoMacro` can't be loaded by quam-builder 0.9.0 or older.
