@@ -8,6 +8,10 @@ from quam.utils.qua_types import QuaVariableBool, StreamType
 from quam_builder.architecture.superconducting.components.readout_resonator import (
     ReadoutResonatorIQ,
 )
+from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    HMM_RESET_TYPE,
+    validate_hmm_reset_parameters,
+)
 from quam_builder.architecture.superconducting.custom_gates.flux_tunable_transmon_pair.utils import (
     get_pulse,
     get_pulse_name,
@@ -131,6 +135,89 @@ class ResetMacro(QubitMacro):
             return self.qubit.thermalization_time * 1e-9  # convert to seconds
         else:  # active_gef
             raise ValueError(f"Reset type {self.reset_type} is not supported")
+
+
+# The HmmResetMacro fields that are passed to BaseTransmon.reset_qubit_active_hmm unchanged.
+HMM_RESET_FIELDS = (
+    "max_attempts",
+    "dead_time",
+    "L_min",
+    "L_max",
+    "L_clip",
+    "use_L_clip",
+    "L_init",
+    "L_flip",
+    "L_stop",
+)
+
+
+@quam_dataclass
+class HmmResetMacro(ResetMacro):
+    """
+    Macro for the HMM active reset: :meth:`~BaseTransmon.reset_qubit_active_hmm` with the
+    calibrated filter parameters stored here.
+
+    ``pi_pulse``, ``readout_pulse`` and ``max_attempts`` (the step limit) are inherited from
+    :class:`ResetMacro`; ``pi_12_pulse`` is not used. ``dead_time`` and the ``L_*`` fields are
+    described in :meth:`~BaseTransmon.reset_qubit_active_hmm`. The blob statistics ``mu_g``,
+    ``mu_e`` and ``sigma`` are read from ``readout_pulse`` (for now only ``DrachmaReadoutPulse``
+    has them).
+
+    Store it as ``qubit.macros["reset_active_hmm"]`` (``HMM_RESET_MACRO_NAME``): there its
+    parameters are also used by ``qubit.reset("active_hmm")``, so code that selects the reset by
+    ``reset_type`` runs the calibrated HMM reset. ``qubit.macros["reset"]`` is left to the default
+    reset.
+
+    The parameters are validated when the macro is created; the blob statistics are checked when
+    the QUA program is built.
+    """
+
+    reset_type: Literal["active_hmm"] = "active_hmm"  # type: ignore[assignment]
+    dead_time: int = 400
+    L_min: float = -4.0
+    L_max: float = 7.5
+    L_clip: Optional[float] = None
+    use_L_clip: bool = False
+    L_init: float = 0.0
+    L_flip: float = -2.0
+    L_stop: float = 4.5
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.reset_type != HMM_RESET_TYPE:
+            raise ValueError(
+                f"HmmResetMacro only performs the HMM active reset, so reset_type must be "
+                f"{HMM_RESET_TYPE!r}, got {self.reset_type!r}. Use ResetMacro for other reset types."
+            )
+        validate_hmm_reset_parameters(
+            **{name: getattr(self, name) for name in HMM_RESET_FIELDS},
+            label="HmmResetMacro",
+        )
+
+    def hmm_reset_kwargs(self) -> dict:
+        """The keyword arguments of :meth:`~BaseTransmon.reset_qubit_active_hmm` for this macro."""
+        return {
+            "pi_pulse_name": get_pulse_name(get_pulse(self.pi_pulse, self.qubit)),
+            "readout_pulse_name": get_pulse_name(get_pulse(self.readout_pulse, self.qubit)),
+            **{name: getattr(self, name) for name in HMM_RESET_FIELDS},
+        }
+
+    def apply(self, **kwargs) -> None:
+        self.qubit.reset_qubit_active_hmm(
+            kwargs.get("save_qua_var", None), **self.hmm_reset_kwargs()
+        )
+
+    @property
+    def inferred_duration(self) -> float:
+        """
+        Worst-case duration of the reset (in seconds): ``max_attempts`` steps of a readout,
+        ``dead_time`` and a pi pulse. A conditional pi pulse takes its full length even when it
+        is not played.
+        """
+        pi_pulse_duration = get_pulse(self.pi_pulse, self.qubit).length
+        readout_pulse_duration = get_pulse(self.readout_pulse, self.qubit).length
+        step_duration = pi_pulse_duration + readout_pulse_duration + self.dead_time
+        return step_duration * self.max_attempts * 1e-9  # convert to seconds
 
 
 @quam_dataclass

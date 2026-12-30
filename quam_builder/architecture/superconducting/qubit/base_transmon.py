@@ -8,6 +8,7 @@ from qm.qua import (
     Cast,
     Math,
     StreamType,
+    Util,
     assign,
     declare,
     fixed,
@@ -20,6 +21,12 @@ from qm.qua import (
 from qm.qua.type_hints import QuaVariable
 from quam.components.quantum_components import Qubit
 from quam.core import quam_dataclass
+from quam_builder.architecture.superconducting.components.hmm_active_reset import (
+    HMM_RESET_MACRO_NAME,
+    HMM_RESET_TYPE,
+    hmm_reset_constants,
+    update_hmm_belief,
+)
 from quam_builder.architecture.superconducting.components.readout_resonator import (
     ReadoutResonatorIQ,
     ReadoutResonatorMW,
@@ -235,7 +242,7 @@ class BaseTransmon(Qubit):
 
     def reset(
         self,
-        reset_type: Literal["thermal", "active", "active_gef"] = "thermal",
+        reset_type: Literal["thermal", "active", "active_gef", "active_hmm"] = "thermal",
         simulate: bool = False,
         log_callable: Optional[Callable] = None,
         **kwargs,
@@ -243,16 +250,23 @@ class BaseTransmon(Qubit):
         """
         Reset the qubit with the specified method.
 
-        This function resets the qubit using the specified method: thermal reset, active reset, or active GEF reset.
+        This function resets the qubit using the specified method: thermal reset, active reset, active GEF reset,
+        or HMM active reset.
         When simulating the QUA program, the qubit reset is skipped to save simulated samples.
 
         Args:
-            reset_type (Literal["thermal", "active", "active_gef"]): The type of reset to perform. Default is "thermal".
+            reset_type (Literal["thermal", "active", "active_gef", "active_hmm"]): The type of reset to perform.
+                Default is "thermal".
             simulate (bool): If True, the qubit reset is skipped for simulation purposes. Default is False.
             log_callable (optional): Logger instance to log warnings. If None, a default logger is used.
             **kwargs: Additional keyword arguments passed to the active reset methods.
                 For ``reset_type="active"``, ``max_attempts=1`` selects a single-shot
                 active reset (one measure-and-conditional-pi cycle, no retry loop).
+                For ``reset_type="active_hmm"``, see :meth:`reset_qubit_active_hmm`. The parameters
+                not given here are taken from ``self.macros["reset_active_hmm"]``
+                (``HMM_RESET_MACRO_NAME``) when it is an ``HmmResetMacro``, so the calibrated
+                values are used; otherwise the defaults of :meth:`reset_qubit_active_hmm` are
+                used, with a warning.
 
         Returns:
             None
@@ -268,10 +282,38 @@ class BaseTransmon(Qubit):
                 self.reset_qubit_active(**kwargs)
             elif reset_type == "active_gef":
                 self.reset_qubit_active_gef(**kwargs)
+            elif reset_type == HMM_RESET_TYPE:
+                self.reset_qubit_active_hmm(**self._active_hmm_reset_kwargs(kwargs, log_callable))
         else:
             if log_callable is None:
                 log_callable = getLogger(__name__).warning
             log_callable("For simulating the QUA program, the qubit reset has been skipped.")
+
+    def _active_hmm_reset_kwargs(
+        self, kwargs: Dict[str, Any], log_callable: Optional[Callable] = None
+    ) -> Dict[str, Any]:
+        """The arguments of :meth:`reset_qubit_active_hmm` for :meth:`reset`: ``kwargs`` on top of
+        the parameters of ``self.macros[HMM_RESET_MACRO_NAME]`` when it is an ``HmmResetMacro``."""
+        # Imported here: the custom gates import the qubit classes.
+        from quam_builder.architecture.superconducting.custom_gates.single_qubit_gates import (
+            HMM_RESET_FIELDS,
+            HmmResetMacro,
+        )
+
+        macro = self.macros.get(HMM_RESET_MACRO_NAME)
+        if isinstance(macro, HmmResetMacro):
+            return {**macro.hmm_reset_kwargs(), **kwargs}
+        defaulted = [name for name in HMM_RESET_FIELDS if name not in kwargs]
+        if defaulted:
+            if log_callable is None:
+                log_callable = getLogger(__name__).warning
+            log_callable(
+                f"{self.name}: reset({HMM_RESET_TYPE!r}) found no HmmResetMacro in "
+                f"macros[{HMM_RESET_MACRO_NAME!r}], so "
+                f"{', '.join(defaulted)} use the defaults of reset_qubit_active_hmm, not "
+                "calibrated values."
+            )
+        return kwargs
 
     def reset_qubit_thermal(self):
         """
@@ -345,6 +387,126 @@ class BaseTransmon(Qubit):
             if save_qua_var is not None:
                 save(attempts, save_qua_var)
         wait(500, self.xy.name)
+        self.xy.align(self.resonator.name)
+
+    def reset_qubit_active_hmm(
+        self,
+        save_qua_var: Optional[StreamType] = None,
+        pi_pulse_name: str = "x180",
+        readout_pulse_name: str = "readout",
+        max_attempts: int = 5,
+        dead_time: int = 400,
+        L_min: float = -4.0,
+        L_max: float = 7.5,
+        L_clip: Optional[float] = None,
+        use_L_clip: bool = False,
+        L_init: float = 0.0,
+        L_flip: float = -2.0,
+        L_stop: float = 4.5,
+    ):
+        """
+        Reset the qubit to the ground state ('g') with a real-time HMM belief filter.
+
+        The belief L = ln P(g)/P(e) starts at ``L_init``. Until L reaches ``L_stop`` or
+        ``max_attempts`` measurements have been made, the qubit is measured, the resonator waits
+        ``dead_time``, L is updated with the clamped Gaussian log-likelihood ratio of I, and if
+        L < ``L_flip`` an x180 is played and L is negated.
+
+        Every step takes the same time whether or not it flips: a conditional ``play`` always
+        takes the full pulse length on ``xy`` (it plays zeros when the condition is False). So
+        consecutive measurements start ``t_readout + dead_time + t_pi`` apart, where ``t_pi`` is
+        the length of ``pi_pulse_name``, and the HMM parameters (blob statistics and ``L_*``)
+        must be calibrated at that same interval.
+
+        The blob statistics ``mu_g``, ``mu_e`` and ``sigma`` are read from the readout pulse (for
+        now only :class:`DrachmaReadoutPulse` has them). The other parameters are arguments here
+        and fields of ``HmmResetMacro``, which forwards them. :meth:`reset` with
+        ``reset_type="active_hmm"`` takes them from ``self.macros["reset_active_hmm"]`` when it is
+        an ``HmmResetMacro``.
+
+        Args:
+            save_qua_var (Optional[StreamType]): Stream to save the number of measurements to.
+            pi_pulse_name (str): The name of the pi pulse to use for the reset. Default is "x180".
+            readout_pulse_name (str): The name of the readout pulse, which carries ``mu_g``,
+                ``mu_e`` and ``sigma``. Default is "readout".
+            max_attempts (int): Maximum number of measurements of one reset. Default is 5, the
+                same as ``HmmResetMacro``.
+            dead_time (int): Wait between the end of every measurement and the pi-pulse slot
+                [ns], a multiple of 4: the resonator ring-down before the pi pulse may play. It is
+                not the full interval between measurements, which also includes the readout and
+                the pi-pulse slot (see above). Default is 400.
+            L_min (float): Lower clamp of L, the strongest belief in e [nats]. Default is -4.
+            L_max (float): The strongest belief in g the model can reach [nats], from
+                calibration. Only checked against ``L_init`` and ``L_stop``; L is not clamped to
+                it, since L >= ``L_stop`` ends the reset. Default is 7.5.
+            L_clip (float, optional): Clip of |llr| of a single measurement [nats], applied only
+                when ``use_L_clip`` is True. Default is None.
+            use_L_clip (bool): Apply ``L_clip`` (double clamp). Default is False.
+            L_init (float): L at the start of the reset [nats]. Default is 0.
+            L_flip (float): Play x180 and negate L when L drops below this value [nats].
+                Default is -2.
+            L_stop (float): The reset ends once L reaches this value [nats]. Default is 4.5.
+
+        Raises:
+            ValueError: If the readout pulse type has no ``mu_g``, ``mu_e`` and ``sigma``, if they
+                are not set, or if the parameters are invalid (see :func:`hmm_reset_constants`).
+        """
+        pulse = self.resonator.operations[readout_pulse_name]
+        label = f"{self.name}.resonator.operations[{readout_pulse_name!r}] ({type(pulse).__name__})"
+        # The blob statistics are read by name, not by pulse class, so any readout pulse that has
+        # them works (they are planned to move to quam's ReadoutPulse).
+        missing = [name for name in ("mu_g", "mu_e", "sigma") if not hasattr(pulse, name)]
+        if missing:
+            raise ValueError(
+                f"{label}: this pulse type has no {', '.join(missing)}. The HMM active reset needs "
+                "a readout pulse with mu_g, mu_e and sigma; for now only DrachmaReadoutPulse has "
+                "them."
+            )
+        constants = hmm_reset_constants(
+            mu_g=getattr(pulse, "mu_g"),
+            mu_e=getattr(pulse, "mu_e"),
+            sigma=getattr(pulse, "sigma"),
+            L_min=L_min,
+            L_max=L_max,
+            L_clip=L_clip,
+            use_L_clip=use_L_clip,
+            L_init=L_init,
+            L_flip=L_flip,
+            L_stop=L_stop,
+            max_attempts=max_attempts,
+            dead_time=dead_time,
+            label=label,
+        )
+
+        # Tests: the generated QUA of this loop is checked line by line (sign of the update for
+        # both g_above_e branches, I clamp, L_min floor, flip and stop) in
+        # tests/test_reset_qubit_active_hmm.py.
+
+        I = declare(fixed)
+        Q = declare(fixed)
+        dI = declare(fixed)
+        L = declare(fixed)
+        flip = declare(bool)
+        steps = declare(int)
+        assign(L, constants["L_init"])
+        assign(steps, 0)
+        self.align()
+        with while_((L < constants["L_stop"]) & (steps < max_attempts)):
+            self.resonator.measure(readout_pulse_name, qua_vars=(I, Q))
+            # dead_time: resonator ring-down before the pi-pulse slot. The belief update below
+            # runs on the core in parallel with this wait, so its latency is hidden as long as
+            # dead_time covers it.
+            self.resonator.wait(constants["dead_time_cycles"])
+            update_hmm_belief(L, I, dI, constants)
+            assign(flip, L < constants["L_flip"])
+            self.xy.align(self.resonator.name)
+            # Takes the full pulse length even when flip is False, so every step lasts the same.
+            self.xy.play(pi_pulse_name, condition=flip)
+            assign(L, Util.cond(flip, -L, L))
+            self.xy.align(self.resonator.name)
+            assign(steps, steps + 1)
+        if save_qua_var is not None:
+            save(steps, save_qua_var)
         self.xy.align(self.resonator.name)
 
     def reset_qubit_active_gef(

@@ -1,4 +1,4 @@
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 
@@ -333,6 +333,11 @@ class DrachmaReadoutPulse(ReadoutPulse):
             appended after the DRACHMA waveform. ``length`` remains the TOTAL
             length, so the DRACHMA core spans ``length - length_ns`` samples and
             the amplitude normalization applies to the core only.
+        mu_g (float, optional): Centre of the g blob on I for this pulse, raw demodulation
+            units (same units as ``threshold``). Used by the HMM active reset. Default None.
+        mu_e (float, optional): Centre of the e blob on I, raw demodulation units. Default None.
+        sigma (float, optional): Common width of both blobs on I, raw demodulation units.
+            Default None.
     """
 
     amplitude: float  # peak of |a_in| of the no-Kerr waveform, within [0, 0.99]; with self-Kerr the actual peak can drift slightly
@@ -349,6 +354,11 @@ class DrachmaReadoutPulse(ReadoutPulse):
     # because tuples are stored as JSON lists in the QUAM state.
     padding: Union[tuple, list] = (0, 0)
     sample_rate: float = 1e9
+    # Readout blob statistics on I, used by the HMM active reset. They belong on every readout
+    # pulse, like threshold; until quam's ReadoutPulse has them, only this pulse carries them.
+    mu_g: Optional[float] = None
+    mu_e: Optional[float] = None
+    sigma: Optional[float] = None
 
     def __post_init__(self) -> None:
         self._validate_amplitude()
